@@ -1,6 +1,6 @@
 'use client'
-import { Download } from 'lucide-react'
-import { useState } from 'react'
+import { Download, FileText } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { money } from '@/lib/pricing'
 import type { Column, ReportDef, Row } from '@/lib/server/reports'
 import { addDays } from '@/lib/time'
@@ -15,6 +15,13 @@ const show = (v: Row[string] | undefined, c: Column) =>
 
 export function Reports({ today, defs }: { today: string; defs: Omit<ReportDef, 'run'>[] }) {
   const [id, setId] = useState(defs[0].id)
+  // Links such as /reports#trial open that report.
+  useEffect(() => {
+    const open = () => defs.some((d) => d.id === location.hash.slice(1)) && setId(location.hash.slice(1))
+    open()
+    window.addEventListener('hashchange', open)
+    return () => window.removeEventListener('hashchange', open)
+  }, [defs])
   const [range, setRange] = useState({ from: today, to: today })
   const { data, error } = useAction('reports.run', { id, ...range })
   const month = `${today.slice(0, 7)}-01`
@@ -27,6 +34,7 @@ export function Reports({ today, defs }: { today: string; defs: Omit<ReportDef, 
     <>
       <PageHead title="Reports">
         <a className={buttonVariants({ variant: 'outline' })} href={`/api/report/${id}?from=${range.from}&to=${range.to}`}><Download /> Excel</a>
+        <a className={buttonVariants({ variant: 'outline' })} href={`/api/report/${id}?from=${range.from}&to=${range.to}&format=pdf`}><FileText /> PDF</a>
       </PageHead>
       <div className="mb-3 flex flex-wrap items-center gap-2">
         {quick.map(([label, from, to]) => <button key={label} aria-pressed={range.from === from && range.to === to} onClick={() => setRange({ from, to })} className="h-11 rounded-full bg-background px-4 text-sm font-bold hover:bg-border/60 aria-pressed:bg-primary aria-pressed:text-white">{label}</button>)}
@@ -43,7 +51,7 @@ export function Reports({ today, defs }: { today: string; defs: Omit<ReportDef, 
           {error ? <Empty title="Could not load the report">{error}</Empty> : !current ? <Loading /> : !current.rows.length ? <Empty title="Nothing in this period">Choose other dates.</Empty> : (
             <div className="overflow-x-auto px-2 pb-3"><table className="num w-full text-sm">
               <thead><tr className="border-b">{current.columns.map((c) => <th key={c.key} className={cn(th, c.type && 'text-right')}>{c.label}</th>)}</tr></thead>
-              <tbody>{current.rows.map((r, i) => <tr key={i} className="border-b">{current.columns.map((c, n) => <td key={c.key} className={cn(td, c.type && 'text-right', n === 0 && 'font-bold')}>{show(r[c.key], c)}</td>)}</tr>)}</tbody>
+              <tbody>{current.rows.map((r, i) => <tr key={i} className={cn('border-b', r.strong === 1 && 'bg-muted font-extrabold')}>{current.columns.map((c, n) => <td key={c.key} className={cn(td, c.type && 'text-right', n === 0 && 'font-bold')}>{show(r[c.key], c)}</td>)}</tr>)}</tbody>
               {current.totals && <tfoot><tr className="font-extrabold">{current.columns.map((c) => <td key={c.key} className={cn(td, c.type && 'text-right')}>{show(current.totals![c.key], c)}</td>)}</tr></tfoot>}
             </table></div>
           )}

@@ -4,9 +4,10 @@ import type { SessionUser } from '../auth'
 import type { DB } from '../db'
 
 export type Ctx<I> = { db: DB; input: I; user: SessionUser; now: number }
-export type Action<I = any, O = any> = { perm: Perm | 'public'; write: boolean; schema: z.ZodType<I>; run: (c: Ctx<I>) => Promise<O> }
+/** In is what the browser sends; I is that after checking and filling in defaults. */
+export type Action<I = any, O = any, In = any> = { perm: Perm | 'public'; write: boolean; schema: z.ZodType<I, In>; run: (c: Ctx<I>) => Promise<O> }
 
 /** Something the screens can ask for. */
-export const query = <I, O>(perm: Action['perm'], schema: z.ZodType<I>, run: Action<I, O>['run']): Action<I, O> => ({ perm, write: false, schema, run })
+export const query = <I, O, In>(perm: Action['perm'], schema: z.ZodType<I, In>, run: Action<I, O>['run']): Action<I, O, In> => ({ perm, write: false, schema, run })
 /** Something that changes data. Refused on the read-only cloud copy. */
-export const command = <I, O>(perm: Action['perm'], schema: z.ZodType<I>, run: Action<I, O>['run']): Action<I, O> => ({ perm, write: true, schema, run })
+export const command = <I, O, In>(perm: Action['perm'], schema: z.ZodType<I, In>, run: Action<I, O>['run']): Action<I, O, In> => ({ perm, write: true, schema, run })

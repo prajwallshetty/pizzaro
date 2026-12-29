@@ -1,7 +1,8 @@
 'use client'
-import { ArrowRightLeft, ClipboardCheck, Pencil, Plus, Trash2, Truck } from 'lucide-react'
+import { ArrowRightLeft, ClipboardCheck, Pencil, Plus, Trash2, Truck, Undo2 } from 'lucide-react'
 import { useState } from 'react'
 import { call, newRef } from '@/lib/client'
+import { can } from '@/lib/perms'
 import { money, rupees } from '@/lib/pricing'
 import type { OutputOf } from '@/lib/server/actions'
 import type { StockKind } from '@/lib/types'
@@ -9,7 +10,8 @@ import { useAction, useSubmit } from './hooks'
 import { Button } from './ui/button'
 import { Badge, Card, CardTitle, Empty, Loading, PageHead, td, th } from './ui/card'
 import { Dialog } from './ui/dialog'
-import { Field, Input, MoneyInput, Segmented, Select } from './ui/form'
+import { Field, Input, MoneyInput, Segmented, Select, Toggle } from './ui/form'
+import { useMethods, useUser } from './user'
 
 type Data = OutputOf<'inventory.get'>
 type Item = Data['items'][number]
@@ -28,7 +30,7 @@ export function Inventory({ today, cloud }: { today: string; cloud: boolean }) {
   const low = items.filter((i) => i.low)
   return (
     <>
-      <PageHead title="Inventory" hint={`${items.length} stock items worth ${rupees(items.reduce((a, i) => a + i.value, 0))}`}>
+      <PageHead title="Inventory" hint={`${items.length} stock ${items.length === 1 ? "item" : "items"} worth ${rupees(items.reduce((a, i) => a + i.value, 0))}`}>
         {!cloud && (
           <>
             <Button variant="outline" onClick={() => setOpen({ item: null })}><Plus /> Stock item</Button>
@@ -57,7 +59,7 @@ export function Inventory({ today, cloud }: { today: string; cloud: boolean }) {
         </div>
       )}
       {tab === 'recipes' && <Recipes items={items} cloud={cloud} onStock={() => void reload()} />}
-      {tab === 'purchases' && <Purchases key={version} />}
+      {tab === 'purchases' && <Purchases key={version} cloud={cloud} onDone={done} />}
       {tab === 'moves' && <Moves key={version} items={items} />}
       {tab === 'suppliers' && (
         <div className="grid gap-3 lg:grid-cols-2">
@@ -133,15 +135,26 @@ function PurchaseForm({ data, today, onClose, onDone }: FormProps & { data: Data
   const [x, setX] = useState({ supplierId: 0, billNo: '', date: today, locationId: data.locations.find((l) => l.isDefault)?.id ?? data.locations[0]?.id ?? 0, note: '' })
   const [lines, setLines] = useState<{ ingredientId: number; qty: string; amount: number | null }[]>([{ ingredientId: 0, qty: '', amount: null }])
   const [clientRef] = useState(newRef)
+  const user = useUser()
+  const { methods } = useMethods()
+  const register = useAction('register.state', {}, 0, can(user, 'register'))
+  const [gst, setGst] = useState<number | null>(null)
+  const [paidNow, setPaidNow] = useState<number | null>(null)
+  const [method, setMethod] = useState(methods[0]?.id ?? 'cash')
+  const [drawer, setDrawer] = useState(false)
   const { busy, submit } = useSubmit()
   const change = (i: number, c: Partial<(typeof lines)[number]>) => setLines(lines.map((l, n) => (n === i ? { ...l, ...c } : l)))
   const good = lines.filter((l) => l.ingredientId && num(l.qty) > 0 && l.amount !== null)
   const untouched = (l: (typeof lines)[number]) => !l.ingredientId && !l.qty && l.amount === null
+  const total = good.reduce((a, l) => a + l.amount!, 0) + (gst ?? 0)
+  // Without a supplier nobody could be owed anything, so it is all paid.
+  const paid = x.supplierId ? (paidNow ?? 0) : total
+  const fromDrawer = method === 'cash' && drawer && !!register.data?.open
   return (
     <Dialog open onClose={onClose} title="Add purchase" className="sm:max-w-2xl">
       <form className="flex min-h-0 flex-1 flex-col" onSubmit={async (e) => {
         e.preventDefault()
-        if (await submit(() => call('inventory.purchase', { ...x, clientRef, supplierId: x.supplierId || null, lines: good.map((l) => ({ ingredientId: l.ingredientId, qty: num(l.qty), amount: l.amount! })) }), 'Purchase saved, stock updated')) onDone()
+        if (await submit(() => call('inventory.purchase', { ...x, clientRef, supplierId: x.supplierId || null, gst: gst ?? 0, paid, method, fromDrawer, lines: good.map((l) => ({ ingredientId: l.ingredientId, qty: num(l.qty), amount: l.amount! })) }), 'Purchase saved, stock updated')) onDone()
       }}>
         <div className="space-y-4 overflow-y-auto p-6">
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
@@ -156,14 +169,23 @@ function PurchaseForm({ data, today, onClose, onDone }: FormProps & { data: Data
               <div key={i} className="flex items-end gap-2">
                 <Field label={i ? '' : 'Ingredient'} className="flex-1"><Select aria-label="Ingredient" value={l.ingredientId} onChange={(e) => change(i, { ingredientId: Number(e.target.value) })}><option value={0} disabled>Choose</option>{items.map((y) => <option key={y.id} value={y.id}>{y.name}</option>)}</Select></Field>
                 <Field label={i ? '' : 'Quantity'} className="w-28"><span className="relative block"><Input aria-label="Quantity" inputMode="decimal" className="num pr-10" value={l.qty} onChange={(e) => change(i, { qty: e.target.value })} /><span className="absolute top-3 right-3 text-sm text-muted-foreground">{unit}</span></span></Field>
-                <Field label={i ? '' : 'Total paid'} className="w-32"><MoneyInput aria-label="Total paid" value={l.amount} onChange={(amount) => change(i, { amount })} /></Field>
+                <Field label={i ? '' : 'Price'} className="w-32"><MoneyInput aria-label="Price" value={l.amount} onChange={(amount) => change(i, { amount })} /></Field>
                 <Button size="icon" variant="ghost" aria-label="Remove row" disabled={lines.length < 2} onClick={() => setLines(lines.filter((_, n) => n !== i))}><Trash2 /></Button>
               </div>
             )
           })}
           <Button size="sm" variant="outline" onClick={() => setLines([...lines, { ingredientId: 0, qty: '', amount: null }])}><Plus /> Add row</Button>
+          <div className="space-y-4 border-t pt-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="GST you can claim back" hint="Only if your accountant claims it. Otherwise leave it empty and enter prices with GST."><MoneyInput value={gst} onChange={setGst} placeholder="0" /></Field>
+              {x.supplierId > 0 && <Field label="Paid now" hint={paid < total ? `${rupees(total - paid)} stays owed to the supplier` : paid > total ? 'More than the total' : 'Paid in full'}><MoneyInput value={paidNow} onChange={setPaidNow} placeholder="0" /></Field>}
+            </div>
+            {x.supplierId > 0 && total > 0 && paid !== total && <Button size="sm" variant="outline" onClick={() => setPaidNow(total)}>All of it is paid</Button>}
+            {paid > 0 && <Segmented label="Paid by" value={method} onChange={setMethod} options={methods.map((m) => ({ value: m.id, label: m.label }))} />}
+            {paid > 0 && method === 'cash' && register.data?.open && <Toggle label="Taken from the cash drawer" hint="Lowers the cash expected at closing" checked={drawer} onChange={setDrawer} />}
+          </div>
         </div>
-        <div className="flex items-center gap-4 border-t p-4"><p className="num flex-1 text-lg font-extrabold">{rupees(good.reduce((a, l) => a + l.amount!, 0))}</p><Button type="submit" disabled={busy || !good.length || lines.some((l) => !untouched(l) && !good.includes(l))}>Save purchase</Button></div>
+        <div className="flex items-center gap-4 border-t p-4"><p className="num flex-1 text-lg font-extrabold">{rupees(total)}</p><Button type="submit" disabled={busy || !good.length || paid > total || lines.some((l) => !untouched(l) && !good.includes(l))}>Save purchase</Button></div>
       </form>
     </Dialog>
   )
@@ -200,16 +222,41 @@ function ChangeForm({ data, onClose, onDone }: FormProps & { data: Data }) {
   )
 }
 
-function Purchases() {
+type Purchase = OutputOf<'inventory.purchases'>[number]
+function Purchases({ cloud, onDone }: { cloud: boolean; onDone: () => void }) {
   const { data } = useAction('inventory.purchases', {})
+  const [back, setBack] = useState<Purchase | null>(null)
   if (!data) return <Loading />
   return (
     <Card className="p-2">{!data.length ? <Empty title="No purchases yet" /> : (
-      <div className="overflow-x-auto"><table className="w-full min-w-[40rem] text-sm">
-        <thead><tr className="border-b">{['Date', 'Supplier', 'Bill', 'Items', 'Goes to'].map((h) => <th key={h} className={th}>{h}</th>)}<th className={`${th} text-right`}>Paid</th></tr></thead>
-        <tbody>{data.map((p) => <tr key={p.id} className="border-b last:border-0"><td className={`${td} num`}>{p.date}</td><td className={`${td} font-bold`}>{p.supplier || 'Not listed'}</td><td className={td}>{p.billNo}</td><td className={td}>{p.lines.map((l) => `${q3(l.qty)} ${l.unit} ${l.name}`).join(', ')}</td><td className={td}>{p.location}</td><td className={`${td} num text-right font-bold`}>{money(p.total)}</td></tr>)}</tbody>
+      <div className="overflow-x-auto"><table className="w-full min-w-[48rem] text-sm">
+        <thead><tr className="border-b">{['Date', 'Supplier', 'Bill', 'Items', 'Goes to'].map((h) => <th key={h} className={th}>{h}</th>)}{['Total', 'Paid at once', 'Returned'].map((h) => <th key={h} className={`${th} text-right`}>{h}</th>)}<th /></tr></thead>
+        <tbody>{data.map((p) => <tr key={p.id} className="border-b last:border-0"><td className={`${td} num whitespace-nowrap`}>{p.date}</td><td className={`${td} font-bold`}>{p.supplier || 'Not listed'}</td><td className={td}>{p.billNo}</td><td className={td}>{p.lines.map((l) => `${q3(l.qty)} ${l.unit} ${l.name}`).join(', ')}</td><td className={td}>{p.location}</td><td className={`${td} num text-right font-bold`}>{money(p.total)}{p.gst > 0 && <span className="block text-xs font-medium text-muted-foreground">GST {money(p.gst)}</span>}</td><td className={`${td} num text-right`}>{p.paid ? money(p.paid) : ''}</td><td className={`${td} num text-right`}>{p.returned ? money(p.returned) : ''}</td><td>{!cloud && p.lines.some((l) => l.returned < l.qty) && <Button size="sm" variant="ghost" onClick={() => setBack(p)}><Undo2 /> Return</Button>}</td></tr>)}</tbody>
       </table></div>
-    )}</Card>
+    )}
+      {back && <ReturnForm p={back} onClose={() => setBack(null)} onDone={onDone} />}
+    </Card>
+  )
+}
+
+function ReturnForm({ p, onClose, onDone }: FormProps & { p: Purchase }) {
+  const { methods } = useMethods()
+  const [qty, setQty] = useState<Record<number, string>>({})
+  const [how, setHow] = useState(p.supplierId ? '' : (methods[0]?.id ?? 'cash'))
+  const [note, setNote] = useState('')
+  const [clientRef] = useState(newRef)
+  const { busy, submit } = useSubmit()
+  const lines = p.lines.map((l) => ({ lineId: l.id, qty: num(qty[l.id] ?? '') })).filter((l) => l.qty > 0)
+  const bad = p.lines.some((l) => qty[l.id] && !(num(qty[l.id]) >= 0 && num(qty[l.id]) <= l.qty - l.returned + 1e-9))
+  return (
+    <Dialog open onClose={onClose} title={`Return goods${p.supplier && ` to ${p.supplier}`}`}>
+      <form className="space-y-4 overflow-y-auto p-6" onSubmit={async (e) => (e.preventDefault(), (await submit(() => call('inventory.return', { clientRef, purchaseId: p.id, lines, method: how || null, note }), 'Return saved, stock updated')) && onDone())}>
+        {p.lines.map((l) => <Field key={l.id} label={l.name} hint={`${q3(l.qty - l.returned)} ${l.unit} can go back`}><span className="relative block"><Input inputMode="decimal" className="num pr-12" placeholder="0" disabled={l.returned >= l.qty} value={qty[l.id] ?? ''} onChange={(e) => setQty({ ...qty, [l.id]: e.target.value })} /><span className="absolute top-3 right-4 text-sm text-muted-foreground">{l.unit}</span></span></Field>)}
+        <Segmented label="How it is settled" value={how} onChange={setHow} options={[...(p.supplierId ? [{ value: '', label: 'Less to pay' }] : []), ...methods.map((m) => ({ value: m.id, label: `Back by ${m.label}` }))]} />
+        <Field label="Reason"><Input maxLength={200} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+        <Button type="submit" className="w-full" disabled={busy || bad || !lines.length}>Save return</Button>
+      </form>
+    </Dialog>
   )
 }
 

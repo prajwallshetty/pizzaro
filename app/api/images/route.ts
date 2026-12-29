@@ -14,7 +14,8 @@ export const POST = route(async ({ req, db }) => {
   const file = Buffer.from(await req.arrayBuffer())
   const webp = file.subarray(0, 4).toString() === 'RIFF' && file.subarray(8, 12).toString() === 'WEBP'
   const jpeg = file[0] === 0xff && file[1] === 0xd8
-  if (!webp && !jpeg) throw new AppError(400, 'BAD_FILE', 'Choose a photo.')
+  const png = file.length > 8 && file.readUInt32BE(0) === 0x89504e47
+  if (!webp && !jpeg && !png) throw new AppError(400, 'BAD_FILE', 'Choose a photo.')
   if (file.length > 1_500_000) throw new AppError(413, 'TOO_BIG', 'The photo is too large.')
   const dir = path.join(/*turbopackIgnore: true*/ dataDir(), 'images')
   await fs.mkdir(dir, { recursive: true })

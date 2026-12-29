@@ -1,7 +1,9 @@
 'use client'
-import { Banknote, CreditCard, Plus, QrCode, Trash2, Wallet } from 'lucide-react'
+import { Banknote, CalendarClock, CreditCard, Plus, QrCode, Trash2, Wallet } from 'lucide-react'
 import { useState } from 'react'
 import { can } from '@/lib/perms'
+import { cn } from '@/lib/utils'
+import { useAction } from '../hooks'
 import { rupees } from '@/lib/pricing'
 import { Button } from '../ui/button'
 import { Dialog } from '../ui/dialog'
@@ -9,16 +11,18 @@ import { Field, Input, MoneyInput, Select } from '../ui/form'
 import { useMethods, useUser } from '../user'
 import type { Till } from './use-till'
 
-const ICON: Record<string, typeof Wallet> = { cash: Banknote, upi: QrCode, card: CreditCard }
+const ICON: Record<string, typeof Wallet> = { cash: Banknote, upi: QrCode, card: CreditCard, credit: CalendarClock }
 type Pay = { method: string; amount: number | null; ref: string }
 
 /**
  * The customer pays outside this program (QR stand, card machine or cash). The
  * cashier then says how it was paid; that confirmation creates the bill.
  */
-export function PayDialog({ till, busy, onClose, onConfirm }: { till: Till; busy: boolean; onClose: () => void; onConfirm: (p: { method: string; amount: number; ref: string }[], pin?: string) => void }) {
+export function PayDialog({ till, busy, onClose, onConfirm }: { till: Till; busy: boolean; onClose: () => void; onConfirm: (p: { method: string; amount: number; ref: string }[], pin?: string, quoteId?: number) => void }) {
   const total = till.totals.total
-  const { methods } = useMethods()
+  const { methods: usual, later } = useMethods()
+  const methods = later ? [...usual, later] : usual
+  const [quoteId, setQuoteId] = useState<number>()
   const [method, setMethod] = useState<string | null>(null)
   const [given, setGiven] = useState<number | null>(null)
   const [ref, setRef] = useState('')
@@ -30,11 +34,13 @@ export function PayDialog({ till, busy, onClose, onConfirm }: { till: Till; busy
   const other = methods.find((m) => m.id !== 'cash')?.id ?? 'cash'
 
   const paid = split?.reduce((a, p) => a + (p.amount ?? 0), 0) ?? 0
-  const ready = (!ask || pin.length >= 4) && (total === 0 || (split ? paid === total && split.every((p) => p.amount) : !!method && (method !== 'cash' || given === null || given >= total)))
+  const owes = method === 'credit' || split?.some((p) => p.method === 'credit')
+  const nobody = owes && !till.draft.customer
+  const ready = !nobody && (!ask || pin.length >= 4) && (total === 0 || (split ? paid === total && split.every((p) => p.amount) : !!method && (method !== 'cash' || given === null || given >= total)))
   const confirm = () => {
     if (!ready || busy) return
     const payments = total === 0 ? [] : split ? split.map((p) => ({ ...p, amount: p.amount! })) : [{ method: method!, amount: total, ref }]
-    onConfirm(payments, ask ? pin : undefined)
+    onConfirm(payments, ask ? pin : undefined, quoteId)
   }
   /** Same amount for everyone; the first pays the odd paise. */
   const share = (n: number) => {
@@ -77,7 +83,7 @@ export function PayDialog({ till, busy, onClose, onConfirm }: { till: Till; busy
                 {given !== null && <p className="flex justify-between text-lg font-bold"><span>{given >= total ? 'Change to return' : 'Still short'}</span><span className="num">{rupees(Math.abs(given - total))}</span></p>}
               </div>
             )}
-            {method && method !== 'cash' && <Field label="Reference (optional)" hint="Last digits of the UPI or card slip"><Input value={ref} maxLength={60} onChange={(e) => setRef(e.target.value)} /></Field>}
+            {method && method !== 'cash' && method !== 'credit' && <Field label="Reference (optional)" hint="Last digits of the UPI or card slip"><Input value={ref} maxLength={60} onChange={(e) => setRef(e.target.value)} /></Field>}
           </>
         )}
         {split && (
@@ -112,10 +118,39 @@ export function PayDialog({ till, busy, onClose, onConfirm }: { till: Till; busy
             )}
           </div>
         )}
+        {nobody && <p role="alert" className="rounded-2xl bg-warning-soft px-4 py-3 text-sm font-semibold text-warning">To pay later, close this and choose a saved customer first. Otherwise nobody knows who owes the money.</p>}
+        <QuotePicker value={quoteId} onChange={setQuoteId} />
       </div>
       <div className="border-t p-4">
-        <Button size="lg" variant="accent" className="w-full" disabled={!ready || busy} onClick={confirm}>{busy ? 'Saving…' : total === 0 ? 'Confirm free bill' : 'Payment received, confirm bill'}</Button>
+        <Button size="lg" variant="accent" className="w-full" disabled={!ready || busy} onClick={confirm}>{busy ? 'Saving…' : total === 0 ? 'Confirm free bill' : owes ? (split ? 'Confirm, part is paid later' : 'Confirm, to be paid later') : 'Payment received, confirm bill'}</Button>
       </div>
     </Dialog>
+  )
+}
+
+/** Bills get a random quote by themselves. This is only for choosing one on purpose. */
+function QuotePicker({ value, onChange }: { value: number | undefined; onChange: (id: number | undefined) => void }) {
+  const [open, setOpen] = useState(false)
+  const [q, setQ] = useState('')
+  const { data } = useAction('quotes.choices', {})
+  if (!data?.enabled || !data.quotes.length) return null
+  const chosen = data.quotes.find((x) => x.id === value)
+  const found = data.quotes.filter((x) => `${x.text} ${x.category}`.toLowerCase().includes(q.trim().toLowerCase()))
+  return (
+    <div className="rounded-2xl border">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm">
+        <span className="min-w-0"><b>Quote on the bill</b><span className="block truncate text-muted-foreground">{chosen ? chosen.text : 'A random one'}</span></span>
+        <span className="shrink-0 font-bold underline">{open ? 'Close' : 'Choose'}</span>
+      </button>
+      {open && (
+        <div className="space-y-2 border-t p-2">
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search quotes" aria-label="Search quotes" />
+          <ul className="max-h-44 overflow-y-auto text-sm">
+            <li><button type="button" className={cn('w-full rounded-xl px-3 py-2 text-left font-semibold hover:bg-muted', !value && 'bg-lavender-soft')} onClick={() => (onChange(undefined), setOpen(false))}>A random one</button></li>
+            {found.map((x) => <li key={x.id}><button type="button" className={cn('w-full rounded-xl px-3 py-2 text-left hover:bg-muted', x.id === value && 'bg-lavender-soft')} onClick={() => (onChange(x.id), setOpen(false))}>{x.text}<span className="block text-xs text-muted-foreground">{x.category}</span></button></li>)}
+          </ul>
+        </div>
+      )}
+    </div>
   )
 }

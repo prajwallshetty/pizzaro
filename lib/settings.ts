@@ -93,7 +93,7 @@ export const DEFAULT_SETTINGS: Settings = {
   shop: { logo: '', name: 'My restaurant', address: '', phone: '', gstin: '', fssai: '' },
   tax: { enabled: true, defaultBps: 500, inclusive: false, roundOff: true },
   numbering: { orderPrefix: '', invoicePrefix: 'INV', refundPrefix: 'CN', dayStartHour: 4, yearStartMonth: 4 },
-  receipt: { template: 'standard', showLogo: true, header: '', footer: 'Thank you! Visit again.', autoPrint: true },
+  receipt: { template: 'standard', showLogo: true, header: '', footer: 'Thank you for choosing us!\nCome hungry. Leave happy.', autoPrint: true },
   kot: { title: '', showPrices: false, showCustomer: true, quickNotes: ['Less spicy', 'Extra spicy', 'No onion', 'No garlic', 'Pack separately'] },
   cancelSlip: { title: 'BILL CANCELLED', footer: '', autoPrint: true },
   refundSlip: { title: 'CREDIT NOTE (REFUND)', footer: '', signature: true, autoPrint: true },

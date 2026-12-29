@@ -9,7 +9,7 @@ import { useAction, useSubmit } from './hooks'
 import { Button } from './ui/button'
 import { Badge, Card, CardTitle, Empty, Loading, PageHead, td, th } from './ui/card'
 import { Dialog } from './ui/dialog'
-import { Field, Input, MoneyInput } from './ui/form'
+import { Field, Input, MoneyInput, Segmented } from './ui/form'
 import { useMethods, useUser } from './user'
 import { can } from '@/lib/perms'
 
@@ -47,7 +47,7 @@ export function Register({ cloud }: { cloud: boolean }) {
             <Card>
               <CardTitle title="How it adds up" />
               <dl className="num space-y-2 text-sm">
-                {([['Opening cash', c.openingCash], ['Cash sales', cash(c.summary.payments)], ['Cash in', c.summary.cashIn], ['Cash out', -c.summary.cashOut], ['Withdrawn', -(c.summary.withdrawn ?? 0)], ['Cash expenses', -c.summary.cashExpenses], ['Cash refunds', -cash(c.summary.refunds)]] as const).map(([l, v]) => <div key={l} className="flex justify-between"><dt className="text-muted-foreground">{l}</dt><dd className="font-bold">{money(v + 0)}</dd></div>)}
+                {([['Opening cash', c.openingCash], ['Cash sales', cash(c.summary.payments)], ['Cash in', c.summary.cashIn], ['Cash out', -c.summary.cashOut], ['Withdrawn', -(c.summary.withdrawn ?? 0)], ['Cash expenses', -c.summary.cashExpenses], ['Cash refunds', -cash(c.summary.refunds)], ['Dues received', c.summary.duesIn ?? 0], ['Suppliers and staff paid', -(c.summary.partiesOut ?? 0)]] as const).filter(([l, v]) => v || !['Dues received', 'Suppliers and staff paid'].includes(l)).map(([l, v]) => <div key={l} className="flex justify-between"><dt className="text-muted-foreground">{l}</dt><dd className="font-bold">{money(v + 0)}</dd></div>)}
               </dl>
             </Card>
             <Card>
@@ -97,13 +97,16 @@ function OpenForm({ suggest, onClose, onDone }: FormProps & { suggest: number | 
 }
 function MoveForm({ kind, onClose, onDone }: FormProps & { kind: 'in' | 'out' | 'take' }) {
   const [amount, setAmount] = useState<number | null>(null)
-  const [reason, setReason] = useState('')
+  const [party, setParty] = useState<'owner' | 'bank' | 'other'>(kind === 'take' ? 'owner' : 'other')
+  const [typed, setReason] = useState('')
+  const reason = typed || (party === 'other' ? '' : { in: { owner: 'From the owner', bank: 'From the bank' }, out: { owner: 'To the owner', bank: 'To the bank' }, take: { owner: 'To the owner', bank: 'To the bank' } }[kind][party])
   const { busy, submit } = useSubmit()
   return (
     <Dialog open onClose={onClose} title={{ in: 'Put cash in', out: 'Take cash out', take: 'Withdraw cash' }[kind]} className="sm:max-w-sm">
-      <form className="space-y-4 p-6" onSubmit={async (e) => (e.preventDefault(), (await submit(() => call('register.move', { amount: amount ?? 0, out: kind !== 'in', withdrawal: kind === 'take', reason }), { in: 'Cash in saved', out: 'Cash out saved', take: 'Withdrawal saved' }[kind])) && onDone())}>
+      <form className="space-y-4 p-6" onSubmit={async (e) => (e.preventDefault(), (await submit(() => call('register.move', { amount: amount ?? 0, out: kind !== 'in', withdrawal: kind === 'take', party, reason }), { in: 'Cash in saved', out: 'Cash out saved', take: 'Withdrawal saved' }[kind])) && onDone())}>
         <Field label="Amount"><MoneyInput autoFocus value={amount} onChange={setAmount} /></Field>
-        <Field label={kind === 'take' ? 'Who takes it, or where it goes' : 'What for'} hint={{ in: 'For example: change from the bank', out: 'For example: change for the delivery rider. Things you buy belong under Expenses.', take: 'For example: owner, or bank deposit' }[kind]}><Input value={reason} maxLength={100} onChange={(e) => setReason(e.target.value)} /></Field>
+        <Segmented label={kind === 'in' ? 'Where it comes from' : 'Where it goes'} value={party} onChange={setParty} options={[{ value: 'owner', label: 'Owner' }, { value: 'bank', label: 'Bank' }, ...(kind === 'take' ? [] : [{ value: 'other' as const, label: 'Something else' }])]} />
+        <Field label={kind === 'take' ? 'Note (optional)' : 'What for'} hint={{ in: 'For example: change from the bank', out: 'For example: change for the delivery rider. Things you buy belong under Expenses.', take: 'For example: who took it, or the deposit slip' }[kind]}><Input value={typed} maxLength={100} onChange={(e) => setReason(e.target.value)} /></Field>
         <Button type="submit" className="w-full" disabled={busy || !amount || reason.trim().length < 3}>Save</Button>
       </form>
     </Dialog>
@@ -178,6 +181,7 @@ function DayDialog({ date, onClose }: { date: string; onClose: () => void }) {
           {list('Cashiers', d.cashiers.map((c) => [`${c.name}, ${c.count} bills`, money(c.amount)]))}
           {list('Order types', d.types.map((c) => [`${c.name}, ${c.count} bills`, money(c.amount)]))}
           {list('Expenses', d.expenses.map((e) => [e.category, money(e.amount)]))}
+          {list('Other money', (d.parties ?? []).map((p) => [p.label, money(p.amount)]))}
           {list('Cancelled and given away', [[`Cancelled, ${d.cancelled.count}`, money(d.cancelled.amount)], ['Complimentary, worth', money(d.free)]])}
           {list('Shifts', d.shifts.map((s) => [`${s.opened} to ${s.closed ?? 'open'}, ${s.by}`, s.counted === null ? 'Not counted' : `${money(s.counted)} of ${money(s.expected)}`]))}
         </div>

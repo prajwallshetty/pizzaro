@@ -7,6 +7,7 @@ import { cancelDoc, docText, kotDoc, receiptDoc, refundDoc } from '@/lib/print/l
 import { sampleCancelled, sampleKot, sampleOrder, sampleRefund } from '@/lib/print/sample'
 import type { Settings } from '@/lib/settings'
 import type { PrinterInput } from '@/lib/settings'
+import { fillMessage, MESSAGE_FIELDS, plainAmount } from '@/lib/whatsapp'
 import { ORDER_TYPES, ROLE_LABEL, TYPE_LABEL, type OrderType, type Role } from '@/lib/types'
 import { logoDots, uploadPhoto } from './file-input'
 import { useAction, useSubmit } from './hooks'
@@ -15,7 +16,7 @@ import { Badge, Card, CardTitle, Empty, Loading, PageHead } from './ui/card'
 import { Dialog } from './ui/dialog'
 import { Field, Input, MoneyInput, Segmented, Select, Textarea, Toggle } from './ui/form'
 
-const TABS = { business: 'Business', printers: 'Printers', receipt: 'Tickets', tax: 'Tax and numbers', billing: 'Billing rules', payments: 'Payments', loyalty: 'Loyalty', permissions: 'Permissions', system: 'System and backup' }
+const TABS = { business: 'Business', printers: 'Printers', receipt: 'Tickets', tax: 'Tax and numbers', billing: 'Billing rules', payments: 'Payments', whatsapp: 'WhatsApp', loyalty: 'Loyalty', permissions: 'Permissions', system: 'System and backup' }
 type Tab = keyof typeof TABS
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
@@ -70,6 +71,7 @@ export function SettingsScreen({ first, version, role }: { first: Settings; vers
             <Field label="Financial year starts in" hint="Invoice numbers start again then"><Select value={s.numbering.yearStartMonth} onChange={(e) => set('numbering', { yearStartMonth: Number(e.target.value) })}>{MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</Select></Field>
             <Field label="A new day starts at" hint="Bills after midnight count for the day before"><Select value={s.numbering.dayStartHour} onChange={(e) => set('numbering', { dayStartHour: Number(e.target.value) })}>{Array.from({ length: 9 }, (_, i) => <option key={i} value={i}>{i === 0 ? 'Midnight' : `${i} am`}</option>)}</Select></Field>
           </div>
+          <div className="border-t pt-5"><Field label="Accounts closed up to" className="max-w-xs" hint="After your accountant has filed a month: nothing can be booked on that day or before. Empty: open."><Input type="date" value={s.accounts.lockedUntil} onChange={(e) => set('accounts', { lockedUntil: e.target.value })} /></Field></div>
         </Card>
       )}
       {tab === 'billing' && (
@@ -85,6 +87,7 @@ export function SettingsScreen({ first, version, role }: { first: Settings; vers
       )}
       {tab === 'payments' && <Payments s={s} onChange={(payments) => setS({ ...s, payments })} />}
       {tab === 'permissions' && <Permissions s={s} mayEdit={role === 'super_admin'} onChange={(permissions) => setS({ ...s, permissions })} />}
+      {tab === 'whatsapp' && <WhatsApp s={s} set={set} />}
       {tab === 'loyalty' && (
         <Card className="max-w-3xl space-y-5">
           <Toggle label="Loyalty points" hint="Saved customers collect points on every bill" checked={s.loyalty.enabled} onChange={(enabled) => set('loyalty', { enabled })} />
@@ -129,7 +132,7 @@ function Logo({ value, base, onChange }: { value: string; base: Settings; onChan
         <p className="text-sm text-muted-foreground">On bills, invoices and the sign-in screen. Dark artwork on white prints best.</p>
         <input ref={file} type="file" accept="image/*" className="hidden" onChange={(e) => {
           const f = e.target.files?.[0]
-          if (f) void submit(async () => store(await uploadPhoto(f, 800), await logoDots(f)), 'Logo saved')
+          if (f) void submit(async () => store(await uploadPhoto(f, 600, 'image/png'), await logoDots(f)), 'Logo saved')
         }} />
         <Button size="sm" variant="outline" disabled={busy} onClick={() => file.current?.click()}><ImagePlus /> Choose a logo</Button>
         {value && <Button size="sm" variant="ghost" disabled={busy} onClick={() => submit(() => store('', null), 'Back to the original logo')}>Use the original</Button>}
@@ -155,7 +158,7 @@ function Tickets({ s, set, list }: { s: Settings; set: Set; list: (v: string) =>
               <Toggle label="Print the logo" hint="Choose yours under Business. Not on the compact bill." checked={s.receipt.showLogo} onChange={(showLogo) => set('receipt', { showLogo })} />
               <Toggle label="Print the customer bill by itself" hint="Off: print it with a button when the customer asks" checked={s.receipt.autoPrint} onChange={(autoPrint) => set('receipt', { autoPrint })} />
               <Field label="Line under the name"><Input maxLength={120} value={s.receipt.header} onChange={(e) => set('receipt', { header: e.target.value })} /></Field>
-              <Field label="Message at the bottom"><Input maxLength={200} value={s.receipt.footer} onChange={(e) => set('receipt', { footer: e.target.value })} /></Field>
+              <Field label="Message at the bottom"><Textarea maxLength={200} value={s.receipt.footer} onChange={(e) => set('receipt', { footer: e.target.value })} /></Field>
             </>
           )}
           {show === 'kot' && (
@@ -335,5 +338,37 @@ function PrinterForm({ first, onClose, onDone }: { first: PrinterInput; onClose:
         <Button type="submit" className="w-full" disabled={busy}>Save and test</Button>
       </form>
     </Dialog>
+  )
+}
+
+function WhatsApp({ s, set }: { s: Settings; set: Set }) {
+  const w = s.whatsapp
+  const box = useRef<HTMLTextAreaElement>(null)
+  const o = sampleOrder(s)
+  const insert = (field: string) => {
+    const at = box.current?.selectionStart ?? w.template.length
+    set('whatsapp', { template: w.template.slice(0, at) + `{${field}}` + w.template.slice(box.current?.selectionEnd ?? at) })
+  }
+  const preview = fillMessage(w.template, {
+    customer_name: 'Asha', shop_name: s.shop.name, invoice_number: o.invoiceNo ?? '', total_amount: plainAmount(o.total), payment_method: 'UPI',
+    invoice_link: w.publicUrl ? `${w.publicUrl}/i/...` : '', quote: s.quotes.enabled ? 'Your taste is as rare as your playlist.' : '',
+  })
+  return (
+    <div className="grid items-start gap-3 xl:grid-cols-[1.4fr_1fr]">
+      <Card className="space-y-5">
+        <p className="text-sm text-muted-foreground">After a bill, one tap opens WhatsApp with the customer and the message filled in. The cashier presses send. No paid service is needed, and this program never sends anything by itself.</p>
+        <Toggle label="Offer WhatsApp after a bill" checked={w.enabled} onChange={(enabled) => set('whatsapp', { enabled })} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Country code" hint="Put before 10-digit numbers"><Input inputMode="numeric" maxLength={4} value={w.countryCode} onChange={(e) => set('whatsapp', { countryCode: e.target.value.replace(/\D/g, '') })} /></Field>
+          <Field label="Bill links work for, days" hint="0: they never expire"><Whole value={w.linkDays} onChange={(linkDays) => set('whatsapp', { linkDays })} /></Field>
+        </div>
+        <Field label="Address customers can reach" hint="A web address with https that leads to this program or its cloud copy. The message then has a private link to the PDF bill. Empty: no link, and the cashier can attach the PDF by hand."><Input type="url" placeholder="https://bills.example.com" value={w.publicUrl} onChange={(e) => set('whatsapp', { publicUrl: e.target.value.trim().replace(/\/+$/, '') })} /></Field>
+        <div>
+          <Field label="Message"><Textarea ref={box} rows={14} maxLength={1500} value={w.template} onChange={(e) => set('whatsapp', { template: e.target.value })} /></Field>
+          <div className="mt-2 flex flex-wrap gap-1.5">{Object.entries(MESSAGE_FIELDS).map(([k, l]) => <button key={k} type="button" onClick={() => insert(k)} className="h-9 rounded-full border px-3 text-sm font-semibold hover:bg-muted"><Plus className="mr-1 inline size-3.5" />{l}</button>)}</div>
+        </div>
+      </Card>
+      <Card><CardTitle title="Preview" hint="Lines whose field is empty are left out" /><p className="rounded-2xl rounded-tl-sm bg-green-soft p-4 text-sm break-words whitespace-pre-wrap">{preview}</p></Card>
+    </div>
   )
 }

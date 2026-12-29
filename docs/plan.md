@@ -36,14 +36,17 @@ Reviewed in December 2026 from their public pages.
 
 ## Database
 
-37 tables, see [`prisma/schema.prisma`](../prisma/schema.prisma).
+53 tables, see [`prisma/schema.prisma`](../prisma/schema.prisma).
 
 - **People**: User, Session, AuditLog
 - **Setup**: Setting, Counter, Printer
 - **Menu**: Category (with parent), Size, Product, ProductPrice, ModifierGroup, Modifier, ModifierPrice, ProductModifierGroup, ComboSlot, ComboOption, Offer
 - **Sales**: Order, OrderItem, Payment, Refund, Kot, PrintJob, Customer, PointEntry
-- **Cash**: Shift, CashMove, Expense
+- **Cash**: Shift, CashMove, Expense, DayReport
 - **Stock**: Ingredient, Location, Stock, RecipeLine, Supplier, Purchase, PurchaseLine, StockMove
+- **Books**: Account, JournalEntry, JournalLine, PartyPayment, PurchaseReturn, RecurringExpense
+- **People at work**: Employee, WorkShift, RosterDay, Attendance, Holiday, Payslip
+- **Sharing**: Share, InvoiceLink, Quote
 - **Cloud**: SyncOutbox
 
 Order lines store names, prices and tax as they were, so changing the menu never changes an old bill.
@@ -64,5 +67,8 @@ Order lines store names, prices and tax as they were, so changing the menu never
 | 10 | Dashboard | Done |
 | 11 | Settings, invoice templates | Done |
 | 12 | Backup and cloud copy | Done |
+| 13 | WhatsApp bills through [click to chat](https://faq.whatsapp.com/5913398998672934), PDF invoices, quotes | Done; opening WhatsApp itself not tried on a real phone |
+| 14 | Accounts: double entry, dues, statements | Done; not reviewed by an accountant |
+| 15 | Attendance, shifts, payroll | Done, without statutory deductions |
 
-Not included, and possible later without changing the core: payment gateway (left out on purpose), online ordering, Zomato and Swiggy, table map, delivery riders, WhatsApp bills, several branches.
+Not included, and possible later without changing the core: payment gateway (left out on purpose), online ordering, Zomato and Swiggy, table map, delivery riders, several branches.

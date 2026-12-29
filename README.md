@@ -2,7 +2,7 @@
 
 # PIZZARO POS
 
-A point of sale for any restaurant, café or food shop: billing, kitchen tickets (KOT), menu, stock, customers, cash register, expenses, staff and reports. The menu starts empty and is entirely yours. It runs on a computer in the shop and keeps working without internet.
+A point of sale for any restaurant, café or food shop: billing, kitchen tickets (KOT), menu, stock, customers, WhatsApp bills, cash register, expenses, accounts, attendance, payroll and reports. The menu starts empty and is entirely yours. It runs on a computer in the shop and keeps working without internet.
 
 Payments happen outside the program, on the shop's own QR stand or card machine. The cashier confirms how much was paid and how. There is no payment gateway.
 
@@ -25,6 +25,8 @@ Then, in this order:
 3. **Menu**: add products, or *Export Excel*, fill the sheet and import it again.
 4. **Staff and log**: one person per name, each with their own PIN.
 5. **Inventory** (optional): ingredients, then recipes. From then on every bill lowers the stock.
+6. **Accounts** (optional): enter what was there on day one with *Journal entry, Opening balance*: cash, bank, stock, debts. The books start on the day the program is installed or updated.
+7. **Attendance and pay** (optional): add the employees and their shifts.
 
 ### Start with the computer
 
@@ -74,6 +76,39 @@ These are the usual permissions; a super admin can change them.
 | Kitchen staff | Kitchen screen, sold-out marks |
 | Inventory manager | Inventory |
 
+## After a bill
+
+The screen shows the invoice, the total and the payment. Everything below it is optional; *New order*, or tapping the next product, skips it.
+
+- **Customer**: search by name or mobile, or add a new one. The bill goes into their history. The amount and the payment do not change.
+- **Share bill on WhatsApp**: opens `wa.me` with the number and the message filled in. **The cashier presses send.** No WhatsApp Business account or paid service is involved, so the program cannot know whether the message was sent. It records only that WhatsApp was opened, when and by whom.
+- **PDF**: WhatsApp links cannot carry a file. Either attach the downloaded PDF by hand, or let the message carry a link to it.
+
+For the link, set *Address customers can reach* under Settings, *WhatsApp*. It must be an https address that leads to this program or to its cloud copy; `localhost` does not work on a customer's phone. The link is a long random code with no personal details in it, shows only that one bill, leaves out the customer's name and number, and expires after 30 days unless you change it. It can be withdrawn on the order.
+
+The message, the country code and the expiry are set in the same place.
+
+**Quotes**: each bill gets a random line from the *Quotes* page at the bottom, never the same twice in a row. The cashier can choose one while taking payment. A bill keeps its quote forever.
+
+**Pay later**: switch it on under Settings, *Payments*. It needs a saved customer, and what they owe is under Customers and Accounts.
+
+## Accounts
+
+Bills, refunds, purchases, expenses, cash movements and salaries make their own double entries. An entry must balance or the database refuses it, and each document can be booked only once. Entries are never changed: a correction is an opposite entry. Close a finished month under Settings, *Tax and numbers*.
+
+- UPI and card money waits in its own account until you find it on the bank statement: *Accounts, Match with bank*, which also books the bank's charges.
+- Cash put in the drawer at opening is not income and is not booked. Enter the cash you had as an opening balance.
+- Profit is an estimate, because ingredients count by recipe and average cost.
+- Profit and loss, balance sheet, cash flow, trial balance, GST and the rest are under *Reports*, with Excel and PDF.
+
+These books help you run the shop. Your accountant should still check them before you file taxes.
+
+## Attendance and pay
+
+Someone with permission checks people in and out, or employees with a login do it themselves by tapping their name at the bottom of the menu. *Month* shows every day and lets you correct it. Days nobody marked are not paid, and payroll warns about them.
+
+Payroll works out salary by month, day or hour, with overtime, days missed, advances and bonuses. Approving a payslip books the salary as owed; paying it is a second step. No provident fund, ESI, professional tax or TDS is calculated: enter them as a deduction.
+
 ## Printers
 
 | Connection | Use for |
@@ -115,7 +150,7 @@ The shop computer can send every change to a PostgreSQL database in the cloud. B
 2. Run this same program on a server with `DATABASE_URL` set to that database, `POS_CLOUD_VIEW=1`, and `POS_CLOUD_KEY` set to a long random text. Put it behind HTTPS; the sign-in does not work without it, except on localhost.
 3. Sign in with the access key, your name and your PIN.
 
-The copy includes customers' names and mobile numbers, so choose the provider with that in mind.
+The copy includes customers' names and mobile numbers, and salaries, so choose the provider with that in mind.
 
 ## Docker
 

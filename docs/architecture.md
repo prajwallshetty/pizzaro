@@ -18,6 +18,9 @@ ESC/POS printers <--TCP / USB / spooler-- local service --'                  '--
 | `prisma/` | Schema and migrations. The first migration ends with hand-written checks and triggers. |
 | `lib/pricing.ts`, `lib/cart.ts` | All bill arithmetic. The till and the server run the same code. |
 | `lib/server/orders.ts` | Save, bill, split, cancel, refund |
+| `lib/server/books.ts`, `money.ts`, `book-reports.ts` | Double entry, payments to and from people, statements |
+| `lib/attendance.ts`, `lib/server/staffing.ts` | Hours, lateness, pay |
+| `lib/whatsapp.ts`, `lib/server/share.ts`, `lib/server/pdf.ts` | Message, bill links, PDFs |
 | `lib/server/stock.ts`, `register.ts`, `reports.ts` | Stock, shifts and cash, reports |
 | `lib/server/actions/` | Everything the screens can ask for |
 | `lib/print/` | Ticket layouts, ESC/POS encoding, connections |
@@ -50,6 +53,11 @@ Each line remembers how many were sent to the kitchen (`sentQty`). Saving prints
 | Every bill has its KOT | Print jobs are written in the same transaction |
 | No duplicate KOTs | Unique job key, atomic claim, and the `uncertain` state |
 | Stock history adds up | Stock changes only through append-only `StockMove` rows, with the average cost at that moment |
+| Books always balance | A database trigger checks every entry when the transaction ends |
+| Nothing is booked twice | Every entry has a unique `source`, such as `sale:15` |
+| The past stays as it was | Entries are append-only; corrections are reversal entries; closed periods refuse new ones |
+| Bill links cannot be guessed or read from the database | 32 random bytes, stored only as a hash, with expiry and withdrawal |
+| No false delivery claims | A share row means "WhatsApp was opened". There is no "sent" state. |
 | Actions are traceable | Append-only audit log, with who asked and who approved |
 
 ### Why "uncertain" exists
@@ -66,10 +74,18 @@ A failure before any byte is sent is safe to retry. After that, nobody can know 
 - **Profit** is an estimate: sales without GST, less recipe cost, waste and expenses.
 - **Business day** starts at 4 am by default, so late bills count for the evening before.
 - **Cloud copy is one-way.** Two places that can both change bills would need conflict rules for invoice numbers and stock. One-way has no conflicts and never blocks the till.
+- **Bookings happen in the same transaction as the document.** A bill without its entry, or the other way round, cannot exist.
+- **UPI and card go through clearing accounts**, because the bank pays later and may keep a fee.
+- **Links only with a public address.** Without one the message leaves the link out rather than sending one that does not open.
 - **PINs**: hashed with scrypt, limited attempts, server-side sessions. The browser's origin is checked on every change.
+
+## More outlets, or a hosted service
+
+Each outlet has its own database. That is the seam for growth: nothing in the code reads data without going through the `db` it was handed, so a hosted version would choose the database from the web address in `getDb()` and leave the modules as they are. Subscriptions would be a separate service that creates those databases. An owner's view over several outlets would read their cloud copies. None of this is built yet.
 
 ## Known limits
 
 - One shop per installation.
+- Payroll without statutory deductions (PF, ESI, TDS).
 - GST as CGST + SGST only, no IGST and no e-invoice (IRN).
 - Tickets print in Latin letters only.

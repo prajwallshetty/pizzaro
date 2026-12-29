@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { call, newRef } from '@/lib/client'
+import { can } from '@/lib/perms'
 import { money, rupees } from '@/lib/pricing'
 import type { OutputOf } from '@/lib/server/actions'
 import type { OrderRow } from '@/lib/server/orders'
@@ -12,10 +13,11 @@ import { useApproval } from './approval'
 import { useAction, useDebounced, useSubmit } from './hooks'
 import { Stepper } from './pos/customizer'
 import { JobBadge } from './print-status'
+import { BillCustomer, ShareBill } from './share'
 import { Button, buttonVariants } from './ui/button'
 import { Badge, Card, Empty, Loading, PageHead, td, th } from './ui/card'
 import { Dialog } from './ui/dialog'
-import { useMethods } from './user'
+import { useMethods, useUser } from './user'
 import { Field, Input, Segmented, Select, Toggle } from './ui/form'
 
 export function StatusBadge({ o }: { o: Pick<OrderRow, 'status' | 'refunded' | 'total' | 'mergedIntoId'> }) {
@@ -140,11 +142,12 @@ export function OrderDialog({ id, reasons, cloud, onClose }: { id: number; reaso
               {unpaid && <Link href={`/pos?order=${o.id}`} className={buttonVariants({ className: 'col-span-2' })}><Pencil /> Open in billing</Link>}
               <Button variant="outline" disabled={busy} onClick={() => print({ kind: 'receipt', orderId: o.id })}><Printer /> {o.invoiceNo ? 'Bill' : 'Estimate'}</Button>
               <Button variant="outline" disabled={busy || !data.kots.length || o.status === 'cancelled'} onClick={() => print({ kind: 'kot', orderId: o.id })}><RotateCcw /> KOT</Button>
-              {o.invoiceNo && <Link href={`/invoice/${o.id}`} target="_blank" className={buttonVariants({ variant: 'outline', className: 'col-span-2' })}><FileText /> A4 invoice or PDF</Link>}
-              {o.status === 'confirmed' && o.refunded < o.total && <Button variant="danger-outline" onClick={() => setMode('refund')}><Undo2 /> Refund</Button>}
+                            {o.status === 'confirmed' && o.refunded < o.total && <Button variant="danger-outline" onClick={() => setMode('refund')}><Undo2 /> Refund</Button>}
               {(unpaid || (o.status === 'confirmed' && o.shiftOpen && !o.refunded)) && <Button variant="danger-outline" onClick={() => setMode('cancel')}><XCircle /> Cancel</Button>}
             </div>
           )}
+          {o.invoiceNo && <a href={`/api/pdf/invoice/${o.id}`} target="_blank" className={buttonVariants({ variant: 'outline', className: 'w-full' })}><FileText /> A4 invoice (PDF)</a>}
+          {o.status === 'confirmed' && !cloud && <div className="space-y-2"><h3 className="text-sm font-bold">Customer and WhatsApp</h3><BillCustomer key={o.customer?.id ?? 0} order={o} onChange={() => void reload()} /><ShareBill order={o} onShared={() => void reload()} /><Shares orderId={o.id} log={data.log.length} /></div>}
           <Printing data={data} />
           <div>
             <h3 className="mb-2 text-sm font-bold">History</h3>
@@ -156,6 +159,21 @@ export function OrderDialog({ id, reasons, cloud, onClose }: { id: number; reaso
         </div>
       </div>
     </Dialog>
+  )
+}
+
+/** When WhatsApp was opened for this bill. It is not known whether the message was sent. */
+function Shares({ orderId, log }: { orderId: number; log: number }) {
+  const user = useUser()
+  const { data, reload } = useAction('orders.shares', { id: orderId }, 0)
+  const { busy, submit } = useSubmit()
+  useEffect(() => void reload(), [log, reload])
+  if (!data?.shares.length) return null
+  return (
+    <div className="text-sm">
+      <ul className="space-y-1">{data.shares.map((x) => <li key={x.id} className="num">WhatsApp opened for {x.mobile}<span className="block text-muted-foreground">{x.when}, {x.user}</span></li>)}</ul>
+      {data.links > 0 && can(user, 'bill.cancel') && <button disabled={busy} className="mt-1 font-semibold text-danger underline" onClick={() => window.confirm('Links to this bill that were shared before will stop working. Continue?') && submit(() => call('orders.unshare', { id: orderId }), 'Links withdrawn').then(reload)}>Withdraw {data.links === 1 ? 'the link' : `${data.links} links`} to this bill</button>}
+    </div>
   )
 }
 
@@ -199,7 +217,9 @@ function CancelDialog({ o, reasons, onClose }: { o: OrderDTO; reasons: string[];
 function RefundDialog({ o, onClose }: { o: OrderDTO; onClose: () => void }) {
   const left = o.items.filter((i) => i.qty > i.refundedQty)
   const [qty, setQty] = useState<Record<number, number>>({})
-  const { methods } = useMethods()
+  const { methods: usual, later } = useMethods()
+  // A bill that is still to be paid is taken off the customer's account instead.
+  const methods = later && o.payments.some((p) => p.method === 'credit') ? [later, ...usual] : usual
   const [method, setMethod] = useState(methods.some((m) => m.id === o.payments[0]?.method) ? o.payments[0].method : 'cash')
   const [reason, setReason] = useState('')
   const [made, setMade] = useState(true)

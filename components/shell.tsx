@@ -1,6 +1,6 @@
 'use client'
 import {
-  Banknote, ChartColumn, ChefHat, ClipboardList, LayoutGrid, LogOut, Menu as MenuIcon, Package, Plus, Printer, ReceiptIndianRupee, ScanLine, Settings, UserCog, Users, UtensilsCrossed, KeyRound, CloudOff,
+  Banknote, BookOpenText, CalendarCheck, ChartColumn, ChefHat, ClipboardList, LayoutGrid, LogOut, Menu as MenuIcon, Package, Plus, Printer, Quote, ReceiptIndianRupee, ScanLine, Settings, UserCog, Users, UtensilsCrossed, KeyRound, CloudOff,
 } from 'lucide-react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
@@ -10,7 +10,7 @@ import { call } from '@/lib/client'
 import { can, type Perm } from '@/lib/perms'
 import { ROLE_LABEL, type Role } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { useSubmit } from './hooks'
+import { useAction, useSubmit } from './hooks'
 import { PrintAlerts, PrintStatusProvider, usePrintStatus } from './print-status'
 import { Button } from './ui/button'
 import { Dialog } from './ui/dialog'
@@ -26,7 +26,10 @@ const NAV: { href: string; label: string; icon: typeof Plus; perm: Perm }[] = [
   { href: '/expenses', label: 'Expenses', icon: ReceiptIndianRupee, perm: 'expenses' },
   { href: '/customers', label: 'Customers', icon: Users, perm: 'customers' },
   { href: '/menu', label: 'Menu', icon: UtensilsCrossed, perm: 'menu.sellout' },
+  { href: '/quotes', label: 'Quotes', icon: Quote, perm: 'quotes' },
   { href: '/inventory', label: 'Inventory', icon: Package, perm: 'inventory' },
+  { href: '/accounts', label: 'Accounts', icon: BookOpenText, perm: 'accounts' },
+  { href: '/attendance', label: 'Attendance and pay', icon: CalendarCheck, perm: 'attendance' },
   { href: '/reports', label: 'Reports', icon: ChartColumn, perm: 'reports' },
   { href: '/staff', label: 'Staff and log', icon: UserCog, perm: 'audit' },
   { href: '/settings', label: 'Settings', icon: Settings, perm: 'settings' },
@@ -101,21 +104,30 @@ function Account({ user, slim, cloud }: { user: User; slim: boolean; cloud: bool
   const [old, setOld] = useState('')
   const [pin, setPin] = useState('')
   const { busy, submit } = useSubmit()
+  const clock = useAction('attendance.mine', {}, 120_000, !cloud)
+  const me = clock.data?.me
+  const punch = (what: 'in' | 'out' | 'break' | 'resume') => submit(() => call('attendance.clock', { employeeId: me!.id, what }), { in: 'Checked in', out: 'Checked out', break: 'Enjoy your break', resume: 'Welcome back' }[what]).then(clock.reload)
   const out = async () => {
     await call('auth.logout', {}).catch((e) => toast.error(e.message))
     location.assign('/login')
   }
   return (
     <div className={cn('flex items-center gap-3 rounded-2xl bg-muted p-2.5', slim && 'lg:flex-col lg:p-1.5')}>
-      <button onClick={() => !cloud && setOpen(true)} title={cloud ? user.name : 'Change my PIN'} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+      <button onClick={() => !cloud && setOpen(true)} title={cloud ? user.name : 'My account'} className="flex min-w-0 flex-1 items-center gap-3 text-left">
         <span className="grid size-10 shrink-0 place-items-center rounded-full bg-lavender-soft font-bold text-[#4c3ab8]">{user.name.slice(0, 1).toUpperCase()}</span>
         <span className={cn('min-w-0', slim && 'lg:sr-only')}>
           <span className="block truncate font-bold">{user.name}</span>
-          <span className="block text-xs text-muted-foreground">{ROLE_LABEL[user.role]}</span>
+          <span className="block text-xs text-muted-foreground">{me ? (me.since ? `Here since ${me.since}` : me.done ? 'Finished today' : 'Not checked in') : ROLE_LABEL[user.role]}</span>
         </span>
       </button>
       <button onClick={out} aria-label="Sign out" title="Sign out" className="grid size-10 place-items-center rounded-full hover:bg-border"><LogOut className="size-4" /></button>
-      <Dialog open={open} onClose={() => setOpen(false)} title="Change my PIN" className="sm:max-w-sm">
+      <Dialog open={open} onClose={() => setOpen(false)} title="My account" className="sm:max-w-sm">
+        {me && (
+          <div className="space-y-3 border-b p-6">
+            <p className="text-sm">{me.since ? <>Checked in at <b className="num">{me.since}</b>{me.resting && ', on a break'}</> : me.done ? 'You have checked out for today.' : 'You have not checked in yet.'}</p>
+            {me.since ? <div className="flex gap-2"><Button variant="outline" className="flex-1" disabled={busy} onClick={() => punch(me.resting ? 'resume' : 'break')}>{me.resting ? 'End break' : 'Start break'}</Button><Button className="flex-1" disabled={busy} onClick={() => punch('out')}>Check out</Button></div> : !me.done && <Button className="w-full" disabled={busy} onClick={() => punch('in')}>Check in</Button>}
+          </div>
+        )}
         <form
           className="space-y-4 p-6"
           onSubmit={async (e) => {
@@ -123,7 +135,8 @@ function Account({ user, slim, cloud }: { user: User; slim: boolean; cloud: bool
             if (await submit(() => call('auth.changePin', { old, pin }), 'PIN changed')) (setOpen(false), setOld(''), setPin(''))
           }}
         >
-          <Field label="Current PIN"><Input type="password" inputMode="numeric" value={old} onChange={(e) => setOld(e.target.value)} autoFocus /></Field>
+          <h3 className="font-bold">Change my PIN</h3>
+          <Field label="Current PIN"><Input type="password" inputMode="numeric" value={old} onChange={(e) => setOld(e.target.value)} /></Field>
           <Field label="New PIN" hint="4 to 8 digits"><Input type="password" inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} /></Field>
           <Button type="submit" className="w-full" disabled={busy || !old || !pin}><KeyRound /> Change PIN</Button>
         </form>

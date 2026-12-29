@@ -9,6 +9,6 @@ export const GET = route(async ({ params }) => {
   const file = await fs.readFile(path.join(/*turbopackIgnore: true*/ dataDir(), 'images', params.id)).catch(() => null)
   if (!file) throw new AppError(404, 'NOT_FOUND', 'Not found.')
   return new Response(new Uint8Array(file), {
-    headers: { 'Content-Type': file[0] === 0xff ? 'image/jpeg' : 'image/webp', 'Cache-Control': 'private, max-age=31536000, immutable' },
+    headers: { 'Content-Type': file[0] === 0xff ? 'image/jpeg' : file[0] === 0x89 ? 'image/png' : 'image/webp', 'Cache-Control': 'private, max-age=31536000, immutable' },
   })
 })

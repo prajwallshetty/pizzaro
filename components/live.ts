@@ -3,8 +3,9 @@ import { useEffect, useRef, useSyncExternalStore } from 'react'
 
 /** Which tables matter to which actions, by the first part of the action's name. */
 const WATCH: Record<string, string[]> = {
-  print: ['PrintJob', 'Printer'], orders: ['Order', 'Kot', 'PrintJob'], kitchen: ['Order', 'Kot'], register: ['Shift', 'CashMove', 'Expense', 'Order'],
-  expenses: ['Expense'], dashboard: ['Order', 'Shift', 'CashMove', 'Expense', 'Stock'], menu: ['Category', 'Product', 'Modifier', 'Offer'], inventory: ['Stock'],
+  print: ['PrintJob', 'Printer'], orders: ['Order', 'Kot', 'PrintJob'], kitchen: ['Order', 'Kot'], register: ['Shift', 'CashMove', 'Expense', 'Order', 'PartyPayment'],
+  expenses: ['Expense'], recurring: ['Expense', 'RecurringExpense'], customers: ['Customer', 'Order', 'JournalEntry', 'Share'], quotes: ['Quote', 'Setting'], accounts: ['JournalEntry', 'Account'], payments: ['PartyPayment'],
+  attendance: ['Attendance', 'Employee', 'Holiday'], employees: ['Employee', 'WorkShift', 'Holiday'], payroll: ['Payslip', 'PartyPayment', 'Attendance', 'Employee'], dashboard: ['Order', 'Shift', 'CashMove', 'Expense', 'Stock'], menu: ['Category', 'Product', 'Modifier', 'Offer'], inventory: ['Stock'],
 }
 
 const listeners = new Set<(tables: string[]) => void>()

@@ -14,9 +14,11 @@ export async function drawPhoto(file: Blob, max: number, width?: number): Promis
 }
 
 /** Save a photo at the shop and get its address. */
-export async function uploadPhoto(file: Blob, max = 600): Promise<string> {
+export async function uploadPhoto(file: Blob, max = 600, type?: 'image/png'): Promise<string> {
   const c = await drawPhoto(file, max)
   const blob = (type: string) => new Promise<Blob | null>((r) => c.toBlob(r, type, 0.85))
+  // The logo goes on PDF bills too, and those take no WebP.
+  if (type) return (await send<{ url: string }>('/api/images', (await blob(type))!)).url
   const webp = await blob('image/webp')
   return (await send<{ url: string }>('/api/images', webp?.type === 'image/webp' ? webp : (await blob('image/jpeg'))!)).url
 }

@@ -81,9 +81,9 @@ export function useTill(menu: Menu, s: Settings, today: string) {
     replace: (at: number, line: CartLine) =>
       edit((ls) => ls.map((l, i) => (i === at ? { ...line, itemId: configKey(l) === configKey(line) ? l.itemId : undefined } : l))),
     setQty: (at: number, qty: number) => edit((ls) => (qty < 1 ? ls.filter((_, i) => i !== at) : ls.map((l, i) => (i === at ? { ...l, qty: Math.min(99, qty) } : l)))),
-    payload: (mode: 'hold' | 'kitchen' | 'bill', payments: { method: string; amount: number; ref: string }[] = [], pin?: string) => ({
+    payload: (mode: 'hold' | 'kitchen' | 'bill', payments: { method: string; amount: number; ref: string }[] = [], pin?: string, quoteId?: number) => ({
       clientRef: d.clientRef, version: d.version, mode, type: d.type, tableName: d.type === 'dine_in' ? d.tableName : '', customerId: d.customer?.id ?? null,
-      customerName: d.customerName, mobile: d.mobile, address: d.address, note: d.note, lines: d.lines, discount: d.discount, points: view.off.points, payments, expectedTotal: view.totals.total, pin,
+      customerName: d.customerName, mobile: d.mobile, address: d.address, note: d.note, lines: d.lines, discount: d.discount, points: view.off.points, payments, expectedTotal: view.totals.total, pin, quoteId,
     }),
   }
 }
