@@ -1,0 +1,52 @@
+// Runs the web app and the print service together, and restarts either one if
+// it stops unexpectedly.
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+process.chdir(root)
+const dev = process.argv.includes('--dev')
+if (!dev && !existsSync('.next/BUILD_ID')) {
+  console.error('Run "npm run build" once before "npm start".')
+  process.exit(1)
+}
+
+const port = process.env.PORT || '3000'
+// Only this computer by default. HOST=0.0.0.0 opens it to the shop network.
+const host = process.env.HOST || '127.0.0.1'
+const next = ['node_modules/next/dist/bin/next', dev ? 'dev' : 'start', '-p', port, '-H', host]
+const services = [
+  { name: 'web', args: next },
+  { name: 'print', args: ['--import', 'tsx', 'print-service/index.ts'] },
+]
+
+let stopping = false
+const children = new Map()
+function start(s) {
+  const startedAt = Date.now()
+  const child = spawn(process.execPath, s.args, {
+    stdio: 'inherit',
+    env: { ...process.env, NODE_ENV: dev ? 'development' : 'production', NEXT_TELEMETRY_DISABLED: '1' },
+  })
+  children.set(s.name, child)
+  child.on('exit', (code) => {
+    children.delete(s.name)
+    if (stopping) return children.size === 0 && process.exit(0)
+    const delay = Date.now() - startedAt < 5000 ? 5000 : 500
+    console.error(`[run] ${s.name} stopped (code ${code}); restarting in ${delay / 1000}s`)
+    setTimeout(() => !stopping && start(s), delay)
+  })
+}
+services.forEach(start)
+console.log(`[run] Billing: http://localhost:${port}`)
+
+function stop() {
+  if (stopping) return
+  stopping = true
+  if (children.size === 0) process.exit(0)
+  for (const c of children.values()) c.kill('SIGTERM')
+}
+process.on('SIGINT', stop)
+process.on('SIGTERM', stop)
