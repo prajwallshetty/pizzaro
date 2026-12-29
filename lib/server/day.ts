@@ -26,8 +26,12 @@ export type DayReportData = {
   cashiers: Line[]
   top: Line[]
   expenses: { category: string; amount: number }[]
+  /** Dues received, suppliers and staff paid, money matched with the bank. Missing in older reports. */
+  parties?: { label: string; amount: number }[]
   shifts: { opened: string; closed: string | null; by: string; expected: number; counted: number | null }[]
 }
+
+const PARTY_LABEL: Record<string, string> = { customer: 'Dues received', supplier: 'Suppliers paid', salary: 'Salaries paid', advance: 'Advances to staff' }
 
 /** Everything that happened on one business day, over all shifts. */
 export async function dayReport(db: Tx, date: string): Promise<DayReportData> {
@@ -44,6 +48,7 @@ export async function dayReport(db: Tx, date: string): Promise<DayReportData> {
   const products = await db.orderItem.groupBy({ by: ['name'], where: items, _sum: { qty: true, netTotal: true }, orderBy: [{ _sum: { qty: 'desc' } }, { name: 'asc' }], take: 10 })
   const given = await db.orderItem.findMany({ where: { ...items, freeValue: { gt: 0 } }, select: { freeValue: true, qty: true } })
   const expenses = await db.expense.groupBy({ by: ['category'], where: { businessDate: date, voidedAt: null }, _sum: { amount: true }, orderBy: { category: 'asc' } })
+  const parties = await db.partyPayment.groupBy({ by: ['kind'], where: { businessDate: date, voidedAt: null, kind: { not: 'settlement' } }, _sum: { amount: true }, orderBy: { kind: 'asc' } })
   const shifts = await db.shift.findMany({ where: { businessDate: date }, orderBy: { id: 'asc' } })
   const clock = (d: Date) => new Intl.DateTimeFormat('en-GB', { timeZone: process.env.POS_TIMEZONE || 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }).format(d)
   const big = (rows: Line[]) => rows.sort((x, y) => y.amount - x.amount)
@@ -60,6 +65,7 @@ export async function dayReport(db: Tx, date: string): Promise<DayReportData> {
     cashiers: big(cashiers.map((c) => ({ name: c.userName, count: c._count, amount: c._sum.total ?? 0 }))),
     top: products.map((p) => ({ name: p.name, count: p._sum.qty ?? 0, amount: p._sum.netTotal ?? 0 })),
     expenses: expenses.map((e) => ({ category: e.category, amount: e._sum.amount ?? 0 })),
+    parties: parties.map((p) => ({ label: PARTY_LABEL[p.kind] ?? p.kind, amount: (p.kind === 'customer' ? 1 : -1) * (p._sum.amount ?? 0) })),
     shifts: await Promise.all(
       shifts.map(async (s) => ({
         opened: clock(s.openedAt), closed: s.closedAt && clock(s.closedAt), by: s.closedBy ?? s.openedBy, counted: s.countedCash,

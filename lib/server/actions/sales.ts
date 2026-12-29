@@ -6,7 +6,9 @@ import type { KotLine } from '../../types'
 import { approver, type SessionUser } from '../auth'
 import { audit, inTx, type DB } from '../db'
 import { acknowledgeJob, jobsForOrder, printStatus, requestPrint, retryJob } from '../jobs'
-import { cancelOrder, cancelSchema, getOrder, listOrders, listSchema, mergeOrders, mergeSchema, offerUsedUp, refundOrder, refundSchema, saveOrder, saveSchema, splitOrder, splitSchema } from '../orders'
+import { owed } from '../books'
+import { prepareShare, revokeLinks, sharesOf } from '../share'
+import { attachCustomer, attachSchema, cancelOrder, cancelSchema, getOrder, listOrders, listSchema, mergeOrders, mergeSchema, offerUsedUp, refundOrder, refundSchema, saveOrder, saveSchema, splitOrder, splitSchema } from '../orders'
 import { command, query } from './define'
 
 const id = z.number().int().positive()
@@ -60,6 +62,12 @@ export const sales = {
     if (problem) throw new AppError(409, 'DISCOUNT', problem)
     return { offerId: offer.id, code: offer.code!, name: offer.name }
   }),
+  /** After billing: whose bill it was. Never needed, and never changes the bill. */
+  'orders.customer': command('customers', attachSchema, async ({ db, input, user }) => attachCustomer(db, input, user)),
+  /** Get the WhatsApp message ready and note that it was opened. Sending is up to the cashier. */
+  'orders.share': command('pos', z.object({ orderId: id, mobile: z.string().trim().min(1, 'Enter a mobile number').max(20), name: z.string().trim().max(60).default('') }), async ({ db, input, user, now }) => prepareShare(db, input, user, now)),
+  'orders.unshare': command('bill.cancel', byId, async ({ db, input, user }) => ({ count: await revokeLinks(db, input.id, user) })),
+  'orders.shares': query('pos', byId, async ({ db, input }) => ({ shares: await sharesOf(db, { orderId: input.id }), links: await db.invoiceLink.count({ where: { orderId: input.id, revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] } }) })),
   'orders.print': command(
     'pos',
     z.discriminatedUnion('kind', [z.object({ kind: z.literal('receipt'), orderId: id }), z.object({ kind: z.literal('cancel'), orderId: id }), z.object({ kind: z.literal('kot'), orderId: id, kotId: id.optional() }), z.object({ kind: z.literal('refund'), orderId: id, refundId: id })]),
@@ -96,12 +104,13 @@ export const sales = {
     const contains = { contains: input.q.replace(/[\\%_]/g, '\\$&'), mode: 'insensitive' as const }
     return db.customer.findMany({ where: { active: true, OR: [{ mobile: contains }, { name: contains }] }, orderBy: { id: 'desc' }, take: 8 })
   }),
-  'customers.list': query('customers', z.object({ q: z.string().trim().max(40) }), async ({ db, input }) => {
+  'customers.list': query('customers', z.object({ q: z.string().trim().max(40), inactive: z.boolean().default(false) }), async ({ db, input }) => {
     const like = `%${input.q.replace(/[\\%_]/g, '\\$&')}%`
-    return db.$queryRaw<{ id: number; name: string; mobile: string; points: number; discountBps: number; bills: number; total: number; last: string | null }[]>`
-      SELECT c.id, c.name, c.mobile, c.points, c."discountBps", count(o.id)::int AS bills, COALESCE(sum(o.total - o.refunded), 0)::float8 AS total, max(o."invoiceDate") AS last
+    return db.$queryRaw<{ id: number; name: string; mobile: string; points: number; discountBps: number; bills: number; total: number; due: number; last: string | null }[]>`
+      SELECT c.id, c.name, c.mobile, c.points, c."discountBps", count(o.id)::int AS bills, COALESCE(sum(o.total - o.refunded), 0)::float8 AS total, max(o."invoiceDate") AS last,
+        COALESCE((SELECT sum(l.debit - l.credit) FROM "JournalLine" l JOIN "Account" a ON a.id = l."accountId" WHERE l."customerId" = c.id AND a.key = 'receivable'), 0)::float8 AS due
       FROM "Customer" c LEFT JOIN "Order" o ON o."customerId" = c.id AND o.status = 'confirmed'
-      WHERE c.active AND (c.name ILIKE ${like} OR c.mobile LIKE ${like}) GROUP BY c.id ORDER BY total DESC, c.id DESC LIMIT 200`
+      WHERE c.active = ${!input.inactive} AND (c.name ILIKE ${like} OR c.mobile LIKE ${like}) GROUP BY c.id ORDER BY total DESC, c.id DESC LIMIT 200`
   }),
   'customers.get': query('customers', byId, async ({ db, input }) => {
     const customer = await db.customer.findUnique({ where: { id: input.id }, include: { entries: { orderBy: { id: 'desc' }, take: 30 } } })
@@ -109,7 +118,9 @@ export const sales = {
     const favourites = await db.$queryRaw<{ name: string; qty: number }[]>`
       SELECT i.name, sum(i.qty)::int AS qty FROM "OrderItem" i JOIN "Order" o ON o.id = i."orderId" WHERE o."customerId" = ${input.id} AND o.status = 'confirmed' GROUP BY 1 ORDER BY 2 DESC LIMIT 5`
     const { entries, ...c } = customer
-    return { customer: c, favourites, points: entries.map((e) => ({ id: e.id, points: e.points, reason: e.reason, when: formatWhen(e.at) })), orders: (await listOrders(db, { customerId: input.id })).orders }
+    const [sums] = await db.$queryRaw<{ bills: number; total: number; first: string | null; last: string | null }[]>`
+      SELECT count(*)::int AS bills, COALESCE(sum(total - refunded), 0)::float8 AS total, min("invoiceDate") AS first, max("invoiceDate") AS last FROM "Order" WHERE "customerId" = ${input.id} AND status = 'confirmed'`
+    return { customer: c, sums, due: await owed(db, 'receivable', { customerId: input.id }), shares: await sharesOf(db, { customerId: input.id }), favourites, points: entries.map((e) => ({ id: e.id, points: e.points, reason: e.reason, when: formatWhen(e.at) })), orders: (await listOrders(db, { customerId: input.id })).orders }
   }),
   'customers.save': command(
     'customers',
@@ -123,6 +134,8 @@ export const sales = {
       // A standing discount applies without any further approval, so only managers set it.
       if (!can(user, 'customers.edit') && data.discountBps !== (old?.discountBps ?? 0)) throw new AppError(403, 'FORBIDDEN', 'Only a manager can set a standing discount.')
       const taken = await db.customer.findUnique({ where: { mobile: data.mobile } })
+      // Someone who was removed comes back with their history.
+      if (taken && !taken.active && !cid) return db.customer.update({ where: { id: taken.id }, data: { ...data, active: true } })
       if (taken && taken.id !== cid) throw new AppError(409, 'TAKEN', `${data.mobile} already belongs to ${taken.name}.`)
       return inTx(db, async (tx) => {
         const c = cid ? await tx.customer.update({ where: { id: cid }, data }) : await tx.customer.create({ data })
@@ -131,4 +144,18 @@ export const sales = {
       })
     },
   ),
+  /** Someone with bills is only hidden, so old bills keep their customer. Someone without any is deleted. */
+  'customers.remove': command('customers.edit', byId, async ({ db, input, user }) =>
+    inTx(db, async (tx) => {
+      const c = await tx.customer.findUnique({ where: { id: input.id }, include: { _count: { select: { orders: true, entries: true, shares: true, payments: true, journal: true } } } })
+      if (!c) throw new AppError(404, 'NOT_FOUND', 'Customer not found.')
+      if (await owed(tx, 'receivable', { customerId: c.id })) throw new AppError(409, 'OWES', `${c.name} still has an open balance.`)
+      const deleted = Object.values(c._count).every((n) => n === 0)
+      if (deleted) await tx.customer.delete({ where: { id: c.id } })
+      else await tx.customer.update({ where: { id: c.id }, data: { active: false } })
+      await audit(tx, user, 'customer.remove', `${c.name} ${deleted ? 'deleted' : 'removed from the list'}`)
+      return { deleted }
+    }),
+  ),
+  'customers.restore': command('customers.edit', byId, async ({ db, input }) => void (await db.customer.update({ where: { id: input.id }, data: { active: true } }))),
 }

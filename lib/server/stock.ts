@@ -1,5 +1,6 @@
 import { AppError } from '../errors'
 import type { CartLine, Mod, Part, StockKind } from '../types'
+import { postStock } from './books'
 import { Prisma, type Tx } from './db'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
@@ -25,7 +26,8 @@ export async function applyMoves(tx: Tx, moves: Move[], info: MoveInfo) {
     value += v
     rows.push({ ...info, note: info.note ?? '', ingredientId: m.ingredientId, locationId: m.locationId, kind: m.kind, qty, value: v })
   }
-  await tx.stockMove.createMany({ data: rows })
+  const saved = await tx.stockMove.createManyAndReturn({ data: rows, select: { id: true, kind: true, value: true } })
+  await postStock(tx, saved, info.businessDate, info.userName, info.note ?? '')
   return value
 }
 
@@ -73,6 +75,8 @@ export type PurchaseInput = {
   date: string
   locationId: number
   note: string
+  /** GST on the bill that can be claimed back. Otherwise it is part of the price. */
+  gst: number
   lines: { ingredientId: number; qty: number; amount: number }[]
 }
 
@@ -81,7 +85,7 @@ export async function recordPurchase(tx: Tx, p: PurchaseInput, userName: string)
   const purchase = await tx.purchase.create({
     data: {
       clientRef: p.clientRef, supplierId: p.supplierId, billNo: p.billNo, businessDate: p.date, locationId: p.locationId,
-      note: p.note, userName, total: p.lines.reduce((a, l) => a + l.amount, 0),
+      note: p.note, userName, gst: p.gst, total: p.gst + p.lines.reduce((a, l) => a + l.amount, 0),
       lines: { create: p.lines },
     },
   })

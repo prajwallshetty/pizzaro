@@ -35,7 +35,7 @@ it('keeps bills, settings and people from the first version', async () => {
   const db = connect(url)
   expect(await db.user.findFirst()).toMatchObject({ role: 'super_admin' })
   const s = await getSettings(db)
-  expect([s.shop.name, s.numbering.invoicePrefix, s.payments.length]).toEqual(['Old Shop', 'PZ', 4])
+  expect([s.shop.name, s.numbering.invoicePrefix, s.payments.length]).toEqual(['Old Shop', 'PZ', 5])
   expect((await getMenu(db)).products[0]).toMatchObject({ name: 'Dal', image: null, description: '' })
   expect(await getOrder(db, 1)).toMatchObject({ status: 'confirmed', invoiceNo: 'PZ/26-27/000001', payments: [{ method: 'cash', amount: 10000 }] })
   // Its ingredients were already taken in the old version, so a refund may put them back.

@@ -16,7 +16,7 @@ export function sampleOrder(s: Settings): OrderDTO {
     id: 0, clientRef: '', version: 1, orderNo: `${s.numbering.orderPrefix}012`, businessDate: '', type: 'takeaway', status: 'confirmed', kitchenStatus: 'queued', tableName: '', customer: null, customerName: '', mobile: '', address: '', note: '',
     subtotal: t.subtotal, discountChoice: { kind: 'none', value: 0, offerId: null }, discountLabel: '', couponCode: '', billDiscount: 0, points: 0, pointsDiscount: 0, discount: 0, taxable: t.taxable, cgst: t.cgst, sgst: t.sgst, roundOff: t.roundOff, total: t.total,
     gstInclusive: s.tax.inclusive, taxGroups: t.groups, invoiceNo: `${s.numbering.invoicePrefix}/26-27/000012`, shop: s.shop, pointsEarned: 0, refunded: 0, userName: 'Cashier', createdAt: '', createdWhen: '', confirmedWhen: '01 Jan, 7:30 pm',
-    shiftOpen: true, cancelledWhen: null, cancelReason: null, cancelledBy: null, mergedIntoId: null, items, payments: [{ method: 'upi', amount: t.total, ref: '' }], refunds: [],
+    shiftOpen: true, cancelledWhen: null, cancelReason: null, cancelledBy: null, mergedIntoId: null, quote: s.quotes.enabled ? 'Slow down. Taste this moment.' : '', items, payments: [{ method: 'upi', amount: t.total, ref: '' }], refunds: [],
   }
 }
 export const sampleCancelled = (s: Settings): OrderDTO => ({ ...sampleOrder(s), status: 'cancelled', cancelledWhen: '01 Jan, 7:42 pm', cancelReason: 'Wrong item entered', cancelledBy: 'Manager' })
@@ -26,5 +26,5 @@ export const sampleRefund = (s: Settings): RefundDTO => {
 }
 export function sampleKot(s: Settings): KotTicket {
   const l: KotLine = { qty: 2, name: 'Paneer Curry', size: 'Full', mods: ['Extra gravy'], parts: [], note: 'No onion', printerId: null, amount: 678_00 }
-  return { shop: s.shop.name, title: s.kot.title, orderNo: `${s.numbering.orderPrefix}012`, number: 12, kind: 'new', type: 'dine_in', tableName: '4', customer: s.kot.showCustomer ? 'Asha Rao' : '', when: '01 Jan, 7:30 pm', note: '', lines: [l], reprint: false, showPrices: s.kot.showPrices }
+  return { shop: s.shop.name, title: s.kot.title, orderNo: `${s.numbering.orderPrefix}012`, number: 12, kind: 'new', type: 'dine_in', tableName: '4', customer: s.kot.showCustomer ? 'Asha Rao' : '', when: '01 Jan, 7:30 pm', note: '', lines: [l], reprint: false, showPrices: s.kot.showPrices, quote: s.quotes.onKot ? 'Slow down. Taste this moment.' : '' }
 }

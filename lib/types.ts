@@ -185,6 +185,8 @@ export type OrderDTO = {
   cancelReason: string | null
   cancelledBy: string | null
   mergedIntoId: number | null
+  /** The quote printed on the bill. */
+  quote: string
   items: OrderItemDTO[]
   payments: { method: string; amount: number; ref: string }[]
   refunds: RefundDTO[]

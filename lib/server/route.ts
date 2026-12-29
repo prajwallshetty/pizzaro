@@ -39,7 +39,7 @@ export function route(handler: (a: { req: Request; db: DB; params: Record<string
     }
   }
 }
-export const download = (data: Buffer, name: string) =>
+export const download = (data: Buffer, name: string, show = false) =>
   new Response(new Uint8Array(data), {
-    headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="${name}"` },
+    headers: { 'Content-Type': name.endsWith('.pdf') ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `${show ? 'inline' : 'attachment'}; filename="${name}"`, 'Cache-Control': 'private, no-store' },
   })

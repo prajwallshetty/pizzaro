@@ -12,7 +12,7 @@ let kitchen: number
 let store: number
 const info = { businessDate: '2026-12-30', userName: 'Asha' }
 const buy = (ingredientId: number, qty: number, amount: number) =>
-  inTx(shop.db, (tx) => recordPurchase(tx, { clientRef: ref(), supplierId: null, billNo: 'B1', date: '2026-12-30', locationId: kitchen, note: '', lines: [{ ingredientId, qty, amount }] }, 'Asha'))
+  inTx(shop.db, (tx) => recordPurchase(tx, { clientRef: ref(), gst: 0, supplierId: null, billNo: 'B1', date: '2026-12-30', locationId: kitchen, note: '', lines: [{ ingredientId, qty, amount }] }, 'Asha'))
 const stock = async (id: number) => (await stockList(shop.db)).find((s) => s.id === id)!
 
 beforeAll(async () => {

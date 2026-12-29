@@ -42,3 +42,22 @@ export const dayLabel = (date: string) =>
 /** Hour 0-23 in the shop's timezone. */
 export const localHour = (ms: number) =>
   Number(new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', hourCycle: 'h23' }).format(ms))
+
+/** The moment a clock in the shop shows this time on this date. */
+export function shopTime(date: string, hhmm: string): number {
+  const wall = Date.parse(`${date}T${hhmm}:00Z`)
+  const seen = (ms: number) => {
+    const p = Object.fromEntries(clockFmt.formatToParts(ms).map((x) => [x.type, x.value]))
+    return Date.parse(`${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:00Z`)
+  }
+  // Two rounds settle places where the clocks change.
+  let at = wall
+  for (let i = 0; i < 2; i++) at += wall - seen(at)
+  return at
+}
+const clockFmt = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+/** "09:05" on the shop's clock. */
+export const clock = (at: number | Date) => {
+  const p = Object.fromEntries(clockFmt.formatToParts(at).map((x) => [x.type, x.value]))
+  return `${p.hour}:${p.minute}`
+}

@@ -1,6 +1,8 @@
 import { AppError } from '../errors'
 import { TZ, addDays, dayLabel, formatWhen } from '../time'
 import { ORDER_TYPES, payLabel, TYPE_LABEL, type OrderType } from '../types'
+import type { Perm } from '../perms'
+import { BOOK_REPORTS } from './book-reports'
 import { getSettings, Prisma, type Tx } from './db'
 import { stockList } from './stock'
 
@@ -64,9 +66,9 @@ async function expensesBy(db: Tx, r: Range, unit: Unit): Promise<Report> {
 
 const confirmed = (r: Range) => Prisma.sql`o.status = 'confirmed' AND o."invoiceDate" BETWEEN ${r.from} AND ${r.to}`
 
-export type ReportDef = { id: string; group: string; title: string; about: string; run: (db: Tx, r: Range) => Promise<Report> }
+export type ReportDef = { id: string; group: string; title: string; about: string; /** Needed to see it; otherwise the general one for reports. */ perm?: Perm; run: (db: Tx, r: Range) => Promise<Report> }
 
-export const REPORTS: ReportDef[] = [
+const MAIN: ReportDef[] = [
   { id: 'daily', group: 'Sales', title: 'Daily sales', about: 'One row per day', run: (db, r) => salesBy(db, r, 'day') },
   { id: 'weekly', group: 'Sales', title: 'Weekly sales', about: 'One row per week, Monday to Sunday', run: (db, r) => salesBy(db, r, 'week') },
   { id: 'monthly', group: 'Sales', title: 'Monthly sales', about: 'One row per month', run: (db, r) => salesBy(db, r, 'month') },
@@ -180,7 +182,7 @@ export const REPORTS: ReportDef[] = [
     run: async (db, r) => {
       const { payments: methods } = await getSettings(db)
       const rows = await db.expense.findMany({ where: { voidedAt: null, businessDate: { gte: r.from, lte: r.to } }, orderBy: { id: 'asc' } })
-      return withTotals([t('date', 'Date'), t('category', 'Category'), t('note', 'Note'), t('method', 'Paid by'), t('user', 'Recorded by'), m('amount', 'Amount')], rows.map((x) => ({ date: x.businessDate, category: x.category, note: x.note, method: payLabel(methods, x.method) + (x.shiftId ? ' (drawer)' : ''), user: x.userName, amount: x.amount })))
+      return withTotals([t('date', 'Date'), t('category', 'Category'), t('vendor', 'Paid to'), t('note', 'Note'), t('method', 'Paid by'), t('user', 'Recorded by'), m('amount', 'Amount')], rows.map((x) => ({ date: x.businessDate, category: x.category, vendor: x.vendor, note: x.note, method: payLabel(methods, x.method) + (x.shiftId ? ' (drawer)' : ''), user: x.userName, amount: x.amount })))
     },
   },
   { id: 'expenses-daily', group: 'Money', title: 'Expenses by day', about: 'One row per day, one column per category', run: (db, r) => expensesBy(db, r, 'day') },
@@ -263,7 +265,7 @@ export const REPORTS: ReportDef[] = [
     run: async (db, r) => {
       const rows = await db.$queryRaw<Row[]>`
         SELECT i.name, i.unit, -COALESCE(sum(m.qty) FILTER (WHERE m.kind IN ('sale', 'sale_return')), 0)::float8 AS used, -COALESCE(sum(m.qty) FILTER (WHERE m.kind = 'wastage'), 0)::float8 AS wasted,
-          COALESCE(sum(m.qty) FILTER (WHERE m.kind = 'adjustment'), 0)::float8 AS corrected, COALESCE(sum(m.qty) FILTER (WHERE m.kind IN ('purchase', 'opening')), 0)::float8 AS bought,
+          COALESCE(sum(m.qty) FILTER (WHERE m.kind = 'adjustment'), 0)::float8 AS corrected, COALESCE(sum(m.qty) FILTER (WHERE m.kind IN ('purchase', 'opening', 'purchase_return')), 0)::float8 AS bought,
           -COALESCE(sum(m.value) FILTER (WHERE m.kind IN ('sale', 'sale_return')), 0)::float8 AS "usedValue", -COALESCE(sum(m.value) FILTER (WHERE m.kind = 'wastage'), 0)::float8 AS "wastedValue"
         FROM "StockMove" m JOIN "Ingredient" i ON i.id = m."ingredientId" WHERE m."businessDate" BETWEEN ${r.from} AND ${r.to} GROUP BY i.id ORDER BY "usedValue" DESC, i.name`
       const q = (key: string, label: string): Column => ({ key, label, type: 'qty' })
@@ -288,9 +290,13 @@ export const REPORTS: ReportDef[] = [
   },
 ]
 
-export async function runReport(db: Tx, id: string, r: Range) {
-  const def = REPORTS.find((x) => x.id === id)
-  if (!def) throw new AppError(404, 'NOT_FOUND', 'Unknown report.')
+/** Late, so the two files may refer to each other. */
+export const allReports = (): ReportDef[] => [...MAIN, ...BOOK_REPORTS]
+export const mayRead = (perms: Perm[]) => (d: { perm?: Perm }) => perms.includes(d.perm ?? 'reports')
+
+export async function runReport(db: Tx, id: string, r: Range, perms: Perm[]) {
+  const def = allReports().find((x) => x.id === id)
+  if (!def || !mayRead(perms)(def)) throw new AppError(404, 'NOT_FOUND', 'Unknown report.')
   return { id, title: def.title, ...r, ...(await def.run(db, r)) }
 }
 
@@ -320,7 +326,8 @@ export async function profit(db: Tx, r: Range) {
   const food = used('sale', 'sale_return')
   const waste = used('wastage', 'adjustment')
   const byCategory = await db.expense.groupBy({ by: ['category'], where: { businessDate: date, voidedAt: null }, _sum: { amount: true }, orderBy: { category: 'asc' } })
-  const expenses = byCategory.map((e) => ({ category: e.category, amount: e._sum.amount ?? 0 }))
+  const pay = (await db.payslip.aggregate({ where: { cancelledAt: null, businessDate: date }, _sum: { gross: true } }))._sum.gross ?? 0
+  const expenses = [...byCategory.map((e) => ({ category: e.category, amount: e._sum.amount ?? 0 })), ...(pay ? [{ category: 'Salaries from approved payslips', amount: pay }] : [])]
   return { sales, refunds, food, waste, expenses, profit: sales - refunds - food - waste - expenses.reduce((a, e) => a + e.amount, 0) }
 }
 

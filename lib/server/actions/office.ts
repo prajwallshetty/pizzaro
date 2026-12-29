@@ -3,9 +3,10 @@ import { z } from 'zod'
 import { AppError } from '../../errors'
 import { businessDate, formatWhen } from '../../time'
 import { audit, getSettings, inTx, isUniqueError } from '../db'
+import { addPurchase, returnPurchase, settleRecurring } from '../money'
 import { addExpense, closeShift, currentShift, moveCash, openShift, voidExpense } from '../register'
-import { dashboard, REPORTS, runReport } from '../reports'
-import { applyMoves, recordPurchase, stockList, type Move } from '../stock'
+import { allReports, dashboard, mayRead, runReport } from '../reports'
+import { applyMoves, stockList, type Move } from '../stock'
 import { dayReport, type DayReportData } from '../day'
 import { command, query } from './define'
 import { enqueue, receiptPrinter } from '../jobs'
@@ -23,8 +24,8 @@ export const office = {
     const s = await getSettings(db)
     return { ...(await dashboard(db, businessDate(now, s.numbering.dayStartHour), input.span)), shift: await currentShift(db) }
   }),
-  'reports.list': query('reports', none, async () => REPORTS.map(({ run: _, ...r }) => r)),
-  'reports.run': query('reports', z.object({ id: text(30), from: date, to: date }).refine((r) => r.from <= r.to, 'The start date is after the end date'), async ({ db, input }) => runReport(db, input.id, input)),
+  'reports.list': query('any', none, async ({ user }) => allReports().filter(mayRead(user.perms)).map(({ run: _, ...r }) => r)),
+  'reports.run': query('any', z.object({ id: text(30), from: date, to: date }).refine((r) => r.from <= r.to, 'The start date is after the end date'), async ({ db, input, user }) => runReport(db, input.id, input, user.perms)),
 
   'register.get': query('register', none, async ({ db }) => {
     const past = await db.shift.findMany({ where: { closedAt: { not: null } }, orderBy: { id: 'desc' }, take: 30 })
@@ -39,8 +40,8 @@ export const office = {
     return { open: open > 0, lastCounted: last?.countedCash ?? null }
   }),
   'register.open': command('register', z.object({ openingCash: money }), async ({ db, input, user, now }) => openShift(db, input.openingCash, user, now)),
-  'register.move': command('register', z.object({ amount: money.min(1, 'Enter an amount'), out: z.boolean(), withdrawal: z.boolean().default(false), reason: text(100).min(3, 'Say what it is for') }), async ({ db, input, user }) =>
-    moveCash(db, input.out ? -input.amount : input.amount, input.reason, user, input.withdrawal),
+  'register.move': command('register', z.object({ amount: money.min(1, 'Enter an amount'), out: z.boolean(), withdrawal: z.boolean().default(false), party: z.enum(['owner', 'bank', 'other']).optional(), reason: text(100).min(3, 'Say what it is for') }), async ({ db, input, user }) =>
+    moveCash(db, input.out ? -input.amount : input.amount, input.reason, user, input.withdrawal, input.party),
   ),
   'register.close': command('register', z.object({ countedCash: money, note: text(200) }), async ({ db, input, user }) => ({ id: await closeShift(db, input.countedCash, input.note, user) })),
   'register.print': command('register', z.object({ id }), async ({ db, input }) => {
@@ -64,11 +65,23 @@ export const office = {
 
   'expenses.list': query('expenses', z.object({ from: date, to: date }), async ({ db, input }) =>
     (await db.expense.findMany({ where: { voidedAt: null, businessDate: { gte: input.from, lte: input.to } }, orderBy: { id: 'desc' }, take: 300 })).map((e) => ({
-      id: e.id, date: e.businessDate, category: e.category, amount: e.amount, method: e.method, note: e.note, receipt: e.receipt, fromDrawer: !!e.shiftId, userName: e.userName,
+      id: e.id, date: e.businessDate, category: e.category, amount: e.amount, method: e.method, vendor: e.vendor, note: e.note, receipt: e.receipt, fromDrawer: !!e.shiftId, userName: e.userName,
     })),
   ),
-  'expenses.add': command('expenses', z.object({ date: date.nullable(), category: text(40).min(1, 'Choose a category'), amount: money.min(1, 'Enter an amount'), method, note: text(200), receipt: z.string().regex(/^[0-9a-f]{32}$/).nullable().default(null), fromDrawer: z.boolean() }), async ({ db, input, user, now }) => addExpense(db, input, user, now)),
+  'expenses.add': command('expenses', z.object({ date: date.nullable(), category: text(40).min(1, 'Choose a category'), amount: money.min(1, 'Enter an amount'), method, vendor: text(60).default(''), note: text(200), receipt: z.string().regex(/^[0-9a-f]{32}$/).nullable().default(null), fromDrawer: z.boolean() }), async ({ db, input, user, now }) => addExpense(db, input, user, now)),
   'expenses.void': command('expenses.void', z.object({ id }), async ({ db, input, user }) => voidExpense(db, input.id, user)),
+
+  'recurring.list': query('expenses', none, async ({ db, now }) => {
+    const today = businessDate(now, (await getSettings(db)).numbering.dayStartHour)
+    return (await db.recurringExpense.findMany({ where: { active: true }, orderBy: { nextDate: 'asc' } })).map((r) => ({ ...r, due: r.nextDate <= today }))
+  }),
+  'recurring.save': command('expenses', z.object({ id: id.nullable(), category: text(40).min(1, 'Choose a category'), amount: money.min(1, 'Enter an amount'), method, vendor: text(60), note: text(150), every: z.enum(['week', 'month', 'year']), nextDate: date, active: z.boolean() }), async ({ db, input: { id: rid, ...x }, user }) => {
+    const data = { ...x, day: Number(x.nextDate.slice(8)) }
+    if (rid) await db.recurringExpense.update({ where: { id: rid }, data })
+    else await db.recurringExpense.create({ data })
+    await audit(db, user, 'expense.recurring', `Regular expense ${x.active ? 'saved' : 'removed'}: ${x.category} ${rupees(x.amount)}`)
+  }),
+  'recurring.settle': command('expenses', z.object({ id, due: date, paid: z.boolean(), amount: money.min(1, 'Enter an amount'), method, fromDrawer: z.boolean() }), async ({ db, input, user, now }) => settleRecurring(db, input, user, now)),
 
   'inventory.get': query('inventory', none, async ({ db }) => ({
     items: await stockList(db),
@@ -76,9 +89,10 @@ export const office = {
     suppliers: await db.supplier.findMany({ where: { active: true }, orderBy: { name: 'asc' } }),
   })),
   'inventory.purchases': query('inventory', none, async ({ db }) =>
-    (await db.purchase.findMany({ include: { supplier: true, location: true, lines: { include: { ingredient: true } } }, orderBy: { id: 'desc' }, take: 100 })).map((p) => ({
-      id: p.id, date: p.businessDate, supplier: p.supplier?.name ?? '', billNo: p.billNo, location: p.location.name, total: p.total, user: p.userName, note: p.note,
-      lines: p.lines.map((l) => ({ name: l.ingredient.name, unit: l.ingredient.unit, qty: Number(l.qty), amount: l.amount })),
+    (await db.purchase.findMany({ include: { supplier: true, location: true, lines: { include: { ingredient: true } }, payments: { where: { voidedAt: null } }, returns: true }, orderBy: { id: 'desc' }, take: 100 })).map((p) => ({
+      id: p.id, date: p.businessDate, supplier: p.supplier?.name ?? '', billNo: p.billNo, location: p.location.name, total: p.total, gst: p.gst, user: p.userName, note: p.note, supplierId: p.supplierId,
+      paid: p.payments.reduce((a, x) => a + x.amount, 0), returned: p.returns.reduce((a, r) => a + r.amount, 0),
+      lines: p.lines.map((l) => ({ id: l.id, returned: p.returns.flatMap((r) => r.items as { lineId: number; qty: number }[]).filter((r) => r.lineId === l.id).reduce((a, r) => a + r.qty, 0), name: l.ingredient.name, unit: l.ingredient.unit, qty: Number(l.qty), amount: l.amount })),
     })),
   ),
   'inventory.moves': query('inventory', z.object({ ingredientId: id.nullable() }), async ({ db, input }) =>
@@ -107,19 +121,15 @@ export const office = {
   'inventory.purchase': command(
     'inventory',
     z.object({
-      clientRef: z.string().regex(/^[0-9a-f]{32}$/), supplierId: id.nullable(), billNo: text(40), date, locationId: id, note: text(200),
+      clientRef: z.string().regex(/^[0-9a-f]{32}$/), supplierId: id.nullable(), billNo: text(40), date, locationId: id, note: text(200), gst: money.default(0), paid: money, method, fromDrawer: z.boolean().default(false),
       lines: z.array(z.object({ ingredientId: id, qty, amount: money })).min(1, 'Add at least one item').max(200),
     }),
-    async ({ db, input, user }) => {
-      try {
-        await inTx(db, async (tx) => {
-          await recordPurchase(tx, input, user.name)
-          await audit(tx, user, 'stock.purchase', `Purchase of ${rupees(input.lines.reduce((a, l) => a + l.amount, 0))}${input.billNo && ` (bill ${input.billNo})`}`)
-        })
-      } catch (e) {
-        if (!isUniqueError(e)) throw e // the same purchase sent twice is saved once
-      }
-    },
+    async ({ db, input, user, now }) => void (await addPurchase(db, input, user, now)),
+  ),
+  'inventory.return': command(
+    'inventory',
+    z.object({ clientRef: z.string().regex(/^[0-9a-f]{32}$/), purchaseId: id, lines: z.array(z.object({ lineId: id, qty })).min(1, 'Choose what goes back').max(200), method: method.nullable(), note: text(200) }),
+    async ({ db, input, user, now }) => void (await returnPurchase(db, input, user, now)),
   ),
   'inventory.change': command(
     'inventory',

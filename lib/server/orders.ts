@@ -6,9 +6,11 @@ import { calcBill, taxInside, type TaxGroup, rupees } from '../pricing'
 import type { Settings } from '../settings'
 import { businessDate, financialYear, formatWhen, localDate } from '../time'
 import { payLabel, type CartLine, type KotLine, type Menu, type Mod, type OrderDTO, type Part } from '../types'
+import { ON_ACCOUNT, postRefund, postSale, reverse } from './books'
 import { audit, getSettings, inTx, isUniqueError, nextNumber, type Actor, type DB, type Prisma, type Tx } from './db'
 import { enqueue, enqueueKot, receiptPrinter } from './jobs'
 import { getMenu } from './menu'
+import { chooseQuote } from './quotes'
 import { consume, type Sold } from './stock'
 
 /*
@@ -61,6 +63,8 @@ export const saveSchema = z.object({
   payments: z.array(z.object({ method: method, amount: id, ref: text(60) })).max(20),
   /** The total the cashier saw and collected. */
   expectedTotal: z.number().int().min(0),
+  /** A quote the cashier picked for the bill. Left out: a random one, or the default. */
+  quoteId: id.optional(),
 })
 export type SaveOrder = z.infer<typeof saveSchema>
 
@@ -162,6 +166,7 @@ async function saveInTx(tx: Tx, o: SaveOrder, hash: string, who: Actor, allow: A
     throw new AppError(400, 'PAYMENTS', 'The payments do not add up to the bill total.')
   const off = bill && o.payments.find((p) => !s.payments.some((m) => m.id === p.method && m.active))
   if (off) throw new AppError(400, 'PAYMENTS', `${payLabel(s.payments, off.method)} is not accepted as a payment method. See Settings.`)
+  if (bill && !customer && o.payments.some((p) => p.method === ON_ACCOUNT)) throw new AppError(400, 'WHO_OWES', 'To pay later, add a saved customer first.')
   if (o.type === 'delivery' && o.mode !== 'hold' && (!o.mobile || !o.address))
     throw new AppError(400, 'DELIVERY', 'A delivery needs a mobile number and an address.')
 
@@ -260,8 +265,9 @@ async function confirm(tx: Tx, order: Prisma.OrderModel, c: Confirm) {
   }
   await tx.order.update({
     where: { id: order.id },
-    data: { status: 'confirmed', invoiceNo, invoiceDate: date, confirmedAt: new Date(now), shop: s.shop, shiftId: c.shiftId, pointsEarned, userId: c.who.id!, userName: c.who.name },
+    data: { status: 'confirmed', invoiceNo, invoiceDate: date, confirmedAt: new Date(now), shop: s.shop, shiftId: c.shiftId, pointsEarned, userId: c.who.id!, userName: c.who.name, quote: await chooseQuote(tx, s.quotes, o.quoteId) },
   })
+  await postSale(tx, { ...order, invoiceNo }, o.payments, date, c.who.name, now)
   if (order.billDiscount && (o.discount.kind === 'percent' || o.discount.kind === 'flat'))
     await audit(tx, c.who, 'bill.discount', `Order ${order.orderNo}: ${order.discountLabel} of ${rupees(order.billDiscount)}`, { orderId: order.id })
   const free = c.lines.filter((l) => l.freeValue)
@@ -327,6 +333,7 @@ export async function cancelOrder(db: DB, input: unknown, who: Actor, approvedBy
         await takeBackPoints(tx, order.customerId, order.pointsEarned, `Cancelled ${order.invoiceNo}`, order.id)
         await movePoints(tx, order.customerId, order.points, `Returned from ${order.invoiceNo}`, order.id)
       }
+      await reverse(tx, { source: `sale:${order.id}` }, { date: info.businessDate, memo: `Bill ${order.invoiceNo} cancelled: ${c.reason}`, user: who.name })
     }
     if (order.status === 'open') {
       const note = `Order ${order.orderNo} cancelled`
@@ -413,6 +420,7 @@ export async function refundOrder(db: DB, input: unknown, who: Actor, approvedBy
     const s = await getSettings(tx)
     const date = businessDate(now, s.numbering.dayStartHour)
     if (!s.payments.some((m) => m.id === r.method)) throw new AppError(400, 'PAYMENTS', 'Unknown payment method.')
+    if (r.method === ON_ACCOUNT && !order.customerId) throw new AppError(400, 'WHO_OWES', 'This bill has no customer whose account could be credited.')
     const fy = financialYear(localDate(now), s.numbering.yearStartMonth)
     const number = `${s.numbering.refundPrefix}/${fy}/${String(await nextNumber(tx, `refund:${fy}`)).padStart(6, '0')}`
     const cost = r.restock
@@ -425,6 +433,7 @@ export async function refundOrder(db: DB, input: unknown, who: Actor, approvedBy
         items: picked.map((p) => ({ itemId: p.item.id, name: [p.item.name, p.item.size].filter(Boolean).join(' - '), qty: p.qty, amount: p.amount })),
       },
     })
+    await postRefund(tx, refund, order.customerId, now)
     for (const p of picked) await tx.orderItem.update({ where: { id: p.item.id }, data: { refundedQty: { increment: p.qty } } })
     await tx.order.update({ where: { id: order.id }, data: { refunded: { increment: amount } } })
     if (order.customerId && order.pointsEarned)
@@ -434,6 +443,35 @@ export async function refundOrder(db: DB, input: unknown, who: Actor, approvedBy
     if (printer) await enqueue(tx, { kind: 'refund', printerId: printer.id, orderId: order.id, payload: { refundId: refund.id }, dedupeKey: `refund:${refund.id}` })
   })
   return getOrder(db, r.orderId)
+}
+
+export const attachSchema = z.object({ orderId: id, customerId: id })
+
+/**
+ * Say whose bill it was after it is paid. The bill, its amounts and its payments stay
+ * as they are; it only joins the customer's history (and earns points if those are on).
+ */
+export async function attachCustomer(db: DB, input: unknown, who: Actor) {
+  const x = attachSchema.parse(input)
+  await inTx(db, async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${x.orderId} FOR UPDATE`
+    const order = await tx.order.findUnique({ where: { id: x.orderId }, include: { payments: true } })
+    if (!order || order.status !== 'confirmed') throw new AppError(409, 'NOT_BILLED', 'Only paid bills can be linked to a customer here.')
+    const customer = await tx.customer.findUnique({ where: { id: x.customerId } })
+    if (!customer?.active) throw new AppError(404, 'NOT_FOUND', 'Customer not found.')
+    if (order.customerId === customer.id) return
+    if (order.customerId) {
+      // The wrong person was picked. Points used and money owed belong to them, so those bills stay.
+      if (order.points || order.refunded || order.payments.some((p) => p.method === ON_ACCOUNT)) throw new AppError(409, 'FIXED', 'This bill used the customer\'s points or account, so it cannot move to someone else.')
+      if (order.pointsEarned) await takeBackPoints(tx, order.customerId, order.pointsEarned, `${order.invoiceNo} belongs to someone else`, order.id)
+    }
+    const s = await getSettings(tx)
+    const pointsEarned = s.loyalty.enabled && !order.refunded ? Math.floor((order.total / 10000) * s.loyalty.earnPer100) : 0
+    await tx.order.update({ where: { id: order.id }, data: { customerId: customer.id, customerName: customer.name, mobile: customer.mobile, pointsEarned } })
+    await movePoints(tx, customer.id, pointsEarned, `Earned on ${order.invoiceNo}`, order.id)
+    await audit(tx, who, 'bill.customer', `Order ${order.orderNo} linked to ${customer.name}`, { orderId: order.id })
+  })
+  return getOrder(db, x.orderId)
 }
 
 const NO_DISCOUNT = { discountKind: 'none', discountValue: 0, offerId: null, couponCode: '', discountLabel: '', billDiscount: 0, points: 0, pointsDiscount: 0, payloadHash: '' }
@@ -557,7 +595,7 @@ export async function getOrder(db: Tx, orderId: number): Promise<OrderDTO> {
   return {
     ...pick(o, ['id', 'clientRef', 'version', 'orderNo', 'businessDate', 'type', 'status', 'kitchenStatus', 'tableName', 'customerName', 'mobile', 'address', 'note',
       'subtotal', 'discountLabel', 'billDiscount', 'points', 'pointsDiscount', 'discount', 'taxable', 'cgst', 'sgst', 'roundOff', 'total', 'gstInclusive',
-      'invoiceNo', 'pointsEarned', 'refunded', 'userName', 'cancelReason', 'cancelledBy', 'couponCode', 'mergedIntoId']),
+      'invoiceNo', 'pointsEarned', 'refunded', 'userName', 'cancelReason', 'cancelledBy', 'couponCode', 'mergedIntoId', 'quote']),
     discountChoice: { kind: o.discountKind as 'none', value: o.discountValue, offerId: o.offerId, ...(o.couponCode && { code: o.couponCode }) },
     taxGroups: o.taxGroups as TaxGroup[],
     shop: o.shop as OrderDTO['shop'],

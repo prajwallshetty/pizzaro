@@ -82,6 +82,7 @@ enum StockKind {
   adjustment
   transfer_out
   transfer_in
+  purchase_return
 }
 
 // --- Staff ------------------------------------------------------------------
@@ -94,6 +95,7 @@ model User {
   active    Boolean   @default(true)
   createdAt DateTime  @default(now()) @db.Timestamptz(3)
   sessions  Session[]
+  employee  Employee?
 }
 
 model Session {
@@ -275,19 +277,22 @@ model Offer {
 // --- Customers --------------------------------------------------------------
 
 model Customer {
-  id          Int          @id @default(autoincrement())
+  id          Int            @id @default(autoincrement())
   name        String
-  mobile      String       @unique
-  address     String       @default("")
-  gstin       String       @default("")
-  note        String       @default("")
+  mobile      String         @unique
+  address     String         @default("")
+  gstin       String         @default("")
+  note        String         @default("")
   birthday    String? // MM-DD
-  discountBps Int          @default(0)
-  points      Int          @default(0)
-  active      Boolean      @default(true)
-  createdAt   DateTime     @default(now()) @db.Timestamptz(3)
+  discountBps Int            @default(0)
+  points      Int            @default(0)
+  active      Boolean        @default(true)
+  createdAt   DateTime       @default(now()) @db.Timestamptz(3)
   orders      Order[]
   entries     PointEntry[]
+  shares      Share[]
+  payments    PartyPayment[]
+  journal     JournalLine[]
 }
 
 model PointEntry {
@@ -350,6 +355,7 @@ model Order {
   shop         Json?
   pointsEarned Int       @default(0)
   refunded     Int       @default(0)
+  quote        String    @default("") // printed on the bill; never changes after that
 
   userId       Int
   userName     String
@@ -366,6 +372,8 @@ model Order {
   refunds  Refund[]
   kots     Kot[]
   jobs     PrintJob[]
+  links    InvoiceLink[]
+  shares   Share[]
 
   @@unique([businessDate, orderSeq])
   @@index([invoiceDate, status])
@@ -504,20 +512,21 @@ model PrintJob {
 // --- Cash -------------------------------------------------------------------
 
 model Shift {
-  id           Int        @id @default(autoincrement())
-  businessDate String
-  openedAt     DateTime   @default(now()) @db.Timestamptz(3)
-  openedBy     String
-  openingCash  Int
-  closedAt     DateTime?  @db.Timestamptz(3)
-  closedBy     String?
-  expectedCash Int?
-  countedCash  Int?
-  note         String     @default("")
-  summary      Json?
-  orders       Order[]
-  moves        CashMove[]
-  expenses     Expense[]
+  id            Int            @id @default(autoincrement())
+  businessDate  String
+  openedAt      DateTime       @default(now()) @db.Timestamptz(3)
+  openedBy      String
+  openingCash   Int
+  closedAt      DateTime?      @db.Timestamptz(3)
+  closedBy      String?
+  expectedCash  Int?
+  countedCash   Int?
+  note          String         @default("")
+  summary       Json?
+  orders        Order[]
+  moves         CashMove[]
+  expenses      Expense[]
+  partyPayments PartyPayment[]
 }
 
 model CashMove {
@@ -526,6 +535,7 @@ model CashMove {
   shift      Shift    @relation(fields: [shiftId], references: [id])
   amount     Int // positive: put in, negative: taken out
   withdrawal Boolean  @default(false) // to the owner or the bank
+  party      String   @default("other") // owner | bank | other: where it came from or went
   reason     String
   userName   String
   at         DateTime @default(now()) @db.Timestamptz(3)
@@ -537,6 +547,7 @@ model Expense {
   category     String
   amount       Int
   method       String
+  vendor       String    @default("")
   note         String    @default("")
   receipt      String? // file in data/receipts
   shiftId      Int? // set when paid from the drawer
@@ -601,29 +612,34 @@ model RecipeLine {
 }
 
 model Supplier {
-  id        Int        @id @default(autoincrement())
-  name      String     @unique
-  mobile    String     @default("")
-  gstin     String     @default("")
-  address   String     @default("")
-  active    Boolean    @default(true)
+  id        Int            @id @default(autoincrement())
+  name      String         @unique
+  mobile    String         @default("")
+  gstin     String         @default("")
+  address   String         @default("")
+  active    Boolean        @default(true)
   purchases Purchase[]
+  payments  PartyPayment[]
+  journal   JournalLine[]
 }
 
 model Purchase {
-  id           Int            @id @default(autoincrement())
-  clientRef    String         @unique
+  id           Int              @id @default(autoincrement())
+  clientRef    String           @unique
   supplierId   Int?
-  supplier     Supplier?      @relation(fields: [supplierId], references: [id])
-  billNo       String         @default("")
+  supplier     Supplier?        @relation(fields: [supplierId], references: [id])
+  billNo       String           @default("")
   businessDate String
   locationId   Int
-  location     Location       @relation(fields: [locationId], references: [id])
+  location     Location         @relation(fields: [locationId], references: [id])
+  gst          Int              @default(0) // tax that can be claimed back; part of total
   total        Int
-  note         String         @default("")
+  note         String           @default("")
   userName     String
-  at           DateTime       @default(now()) @db.Timestamptz(3)
+  at           DateTime         @default(now()) @db.Timestamptz(3)
   lines        PurchaseLine[]
+  payments     PartyPayment[]
+  returns      PurchaseReturn[]
 }
 
 model PurchaseLine {
@@ -672,4 +688,255 @@ model DayReport {
   businessDate String   @unique
   data         Json
   createdAt    DateTime @default(now()) @db.Timestamptz(3)
+}
+
+/// Goods sent back to the supplier. Lowers what is owed, or brings money back.
+model PurchaseReturn {
+  id           Int      @id @default(autoincrement())
+  clientRef    String   @unique
+  purchaseId   Int
+  purchase     Purchase @relation(fields: [purchaseId], references: [id])
+  businessDate String
+  amount       Int // with gst
+  gst          Int      @default(0)
+  items        Json // [{ lineId, ingredientId, name, qty, amount }]
+  method       String? // money came back this way; null: taken off what is owed
+  note         String   @default("")
+  userName     String
+  at           DateTime @default(now()) @db.Timestamptz(3)
+}
+
+// --- Bill sharing and quotes --------------------------------------------------
+
+/// A public address for one invoice. Only a hash is kept, so the database does not give links away.
+model InvoiceLink {
+  id        Int       @id @default(autoincrement())
+  tokenHash String    @unique
+  orderId   Int
+  order     Order     @relation(fields: [orderId], references: [id])
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime? @db.Timestamptz(3)
+  revokedAt DateTime? @db.Timestamptz(3)
+
+  @@index([orderId])
+}
+
+/// WhatsApp was opened with a message. Whether it was sent is not known, and never claimed.
+model Share {
+  id         Int       @id @default(autoincrement())
+  orderId    Int
+  order      Order     @relation(fields: [orderId], references: [id])
+  customerId Int?
+  customer   Customer? @relation(fields: [customerId], references: [id])
+  mobile     String
+  withLink   Boolean
+  message    String
+  userName   String
+  at         DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([orderId])
+  @@index([customerId])
+}
+
+model Quote {
+  id       Int     @id @default(autoincrement())
+  text     String  @unique
+  category String
+  builtIn  Boolean @default(false)
+  active   Boolean @default(true)
+}
+
+// --- Accounts -----------------------------------------------------------------
+
+/// kind: asset | liability | equity | income | expense. key marks accounts the program posts to.
+model Account {
+  id     Int           @id @default(autoincrement())
+  code   String        @unique
+  name   String
+  kind   String
+  key    String?       @unique
+  active Boolean       @default(true)
+  lines  JournalLine[]
+}
+
+/// Double entry. Written once and never changed: a mistake is put right with a reversal.
+/// source names what it was made for, such as "sale:12", so nothing is posted twice.
+model JournalEntry {
+  id           Int           @id @default(autoincrement())
+  businessDate String
+  kind         String
+  source       String?       @unique
+  memo         String
+  reversesId   Int?          @unique
+  reverses     JournalEntry? @relation("reversal", fields: [reversesId], references: [id])
+  reversedBy   JournalEntry? @relation("reversal")
+  userName     String
+  at           DateTime      @default(now()) @db.Timestamptz(3)
+  lines        JournalLine[]
+
+  @@index([businessDate])
+}
+
+model JournalLine {
+  id         Int          @id @default(autoincrement())
+  entryId    Int
+  entry      JournalEntry @relation(fields: [entryId], references: [id])
+  accountId  Int
+  account    Account      @relation(fields: [accountId], references: [id])
+  debit      Int          @default(0)
+  credit     Int          @default(0)
+  customerId Int?
+  customer   Customer?    @relation(fields: [customerId], references: [id])
+  supplierId Int?
+  supplier   Supplier?    @relation(fields: [supplierId], references: [id])
+  employeeId Int?
+  employee   Employee?    @relation(fields: [employeeId], references: [id])
+
+  @@index([entryId])
+  @@index([accountId])
+}
+
+/// Money between the restaurant and someone it has an account with.
+/// kind: supplier (paid to), customer (received from), salary, advance (paid to staff), settlement (UPI or card money reached the bank).
+model PartyPayment {
+  id           Int       @id @default(autoincrement())
+  clientRef    String    @unique
+  kind         String
+  businessDate String
+  amount       Int
+  charges      Int       @default(0) // settlement: kept by the bank
+  method       String
+  customerId   Int?
+  customer     Customer? @relation(fields: [customerId], references: [id])
+  supplierId   Int?
+  supplier     Supplier? @relation(fields: [supplierId], references: [id])
+  employeeId   Int?
+  employee     Employee? @relation(fields: [employeeId], references: [id])
+  purchaseId   Int?
+  purchase     Purchase? @relation(fields: [purchaseId], references: [id])
+  payslipId    Int?
+  payslip      Payslip?  @relation(fields: [payslipId], references: [id])
+  shiftId      Int? // cash that went through the drawer
+  shift        Shift?    @relation(fields: [shiftId], references: [id])
+  note         String    @default("")
+  userName     String
+  at           DateTime  @default(now()) @db.Timestamptz(3)
+  voidedAt     DateTime? @db.Timestamptz(3)
+
+  @@index([kind, businessDate])
+  @@index([shiftId])
+}
+
+/// Rent, internet and the like. Shows up when due; it becomes an expense only when someone says it was paid.
+model RecurringExpense {
+  id       Int     @id @default(autoincrement())
+  category String
+  amount   Int
+  method   String
+  vendor   String  @default("")
+  note     String  @default("")
+  every    String // week | month | year
+  day      Int // of the month, kept so the 31st does not drift
+  nextDate String
+  active   Boolean @default(true)
+}
+
+// --- Staff attendance and pay ---------------------------------------------------
+
+model WorkShift {
+  id           Int          @id @default(autoincrement())
+  name         String
+  start        String // HH:MM
+  end          String // before start: ends the next day
+  breakMinutes Int          @default(0)
+  graceMinutes Int          @default(10)
+  active       Boolean      @default(true)
+  employees    Employee[]
+  roster       RosterDay[]
+  attendance   Attendance[]
+}
+
+/// payBasis: monthly | daily | hourly. A login account is optional.
+model Employee {
+  id           Int            @id @default(autoincrement())
+  code         String         @unique
+  name         String
+  mobile       String         @default("")
+  designation  String         @default("")
+  joinedOn     String
+  leftOn       String?
+  payBasis     String
+  salary       Int
+  overtimeRate Int            @default(0) // per hour; 0: overtime is not paid
+  workShiftId  Int?
+  workShift    WorkShift?     @relation(fields: [workShiftId], references: [id])
+  userId       Int?           @unique
+  user         User?          @relation(fields: [userId], references: [id])
+  active       Boolean        @default(true)
+  roster       RosterDay[]
+  attendance   Attendance[]
+  payslips     Payslip[]
+  payments     PartyPayment[]
+  journal      JournalLine[]
+}
+
+/// The usual week. A day without a row uses the employee's normal shift; a row without a shift is a day off.
+model RosterDay {
+  id          Int        @id @default(autoincrement())
+  employeeId  Int
+  employee    Employee   @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  weekday     Int // 0 = Sunday
+  workShiftId Int?
+  workShift   WorkShift? @relation(fields: [workShiftId], references: [id])
+
+  @@unique([employeeId, weekday])
+}
+
+model Holiday {
+  id   Int    @id @default(autoincrement())
+  date String @unique
+  name String
+}
+
+/// status: present | half | absent | leave_paid | leave_unpaid | holiday | off
+model Attendance {
+  id          Int        @id @default(autoincrement())
+  employeeId  Int
+  employee    Employee   @relation(fields: [employeeId], references: [id])
+  date        String
+  status      String
+  workShiftId Int?
+  workShift   WorkShift? @relation(fields: [workShiftId], references: [id])
+  checkIn     DateTime?  @db.Timestamptz(3)
+  checkOut    DateTime?  @db.Timestamptz(3)
+  breaks      Json       @default("[]") // [{ start, end | null }] in milliseconds
+  worked      Int        @default(0) // minutes, like the rest
+  late        Int        @default(0)
+  early       Int        @default(0)
+  overtime    Int        @default(0)
+  note        String     @default("")
+  userName    String
+
+  @@unique([employeeId, date])
+  @@index([date])
+}
+
+/// An approved month. Worked out again only by cancelling it and approving a new one.
+model Payslip {
+  id           Int            @id @default(autoincrement())
+  number       String         @unique
+  employeeId   Int
+  employee     Employee       @relation(fields: [employeeId], references: [id])
+  month        String // YYYY-MM
+  businessDate String
+  gross        Int // what the work cost: salary for the days worked, overtime and bonus, less deductions
+  advance      Int // earlier advances taken off
+  net          Int
+  detail       Json
+  userName     String
+  at           DateTime       @default(now()) @db.Timestamptz(3)
+  cancelledAt  DateTime?      @db.Timestamptz(3)
+  payments     PartyPayment[]
+
+  @@index([month])
 }

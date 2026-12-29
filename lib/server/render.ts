@@ -30,7 +30,7 @@ export async function renderJob(db: Tx, job: Job, printer: { name: string; colum
       return kotDoc(
         {
           shop: s.shop.name, title: s.kot.title, orderNo: o.orderNo, number: kot.number, kind: kot.kind, type: o.type, tableName: o.tableName, customer: s.kot.showCustomer ? o.customerName : '',
-          when: formatWhen(kot.at), note: kot.note, lines: (job.payload as { lines: KotLine[] }).lines, reprint, showPrices: s.kot.showPrices,
+          when: formatWhen(kot.at), note: kot.note, lines: (job.payload as { lines: KotLine[] }).lines, reprint, showPrices: s.kot.showPrices, quote: s.quotes.onKot ? o.quote : '',
         },
         printer.columns,
       )

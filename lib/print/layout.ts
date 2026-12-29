@@ -70,6 +70,7 @@ export type KotTicket = {
   lines: KotLine[]
   reprint: boolean
   showPrices: boolean
+  quote?: string
 }
 
 export function kotDoc(k: KotTicket, columns: number): Doc {
@@ -101,6 +102,7 @@ export function kotDoc(k: KotTicket, columns: number): Doc {
   b.rule('=')
   if (k.note) b.line(`${k.kind === 'cancel' ? 'Reason' : 'NOTE'}: ${k.note}`, { bold: true, big: k.kind !== 'cancel' })
   if (k.kind !== 'change') b.line(`Total items: ${k.lines.reduce((a, l) => a + Math.abs(l.qty), 0)}`, { bold: true })
+  if (k.quote && k.kind === 'new') b.rule().line(k.quote, { center: true })
   return b.rows
 }
 
@@ -175,6 +177,8 @@ export function receiptDoc(o: OrderDTO, s: Settings, columns: number, opts: Opts
   for (const p of o.payments) b.pair(`Paid by ${payLabel(s.payments, p.method)}${p.ref && ` (${p.ref})`}`, money(p.amount))
   for (const r of o.refunds) b.pair(`Refunded ${r.number}`, `-${money(r.amount)}`)
   if (o.customer && o.pointsEarned) b.line(`Points earned: ${o.pointsEarned}`)
+  // The last thing on the paper, below everything that has to be there.
+  if (o.quote) (b.rows.push({ text: '' }), b.line(`"${o.quote}"`, { center: true }))
   if (s.receipt.footer) (b.rows.push({ text: '' }), b.line(s.receipt.footer, { center: true }))
   return b.rows
 }
@@ -235,6 +239,8 @@ export function shiftDoc(r: ShiftReport, s: Settings, columns: number): Doc {
   b.rule().line('CASH DRAWER', { bold: true })
   b.pair('Opening cash', money(r.openingCash)).pair('Cash sales', money(x.payments.find((p) => p.method === 'cash')?.amount ?? 0))
   b.pair('Cash in', money(x.cashIn)).pair('Cash out', money(-x.cashOut)).pair('Withdrawn', money(-(x.withdrawn ?? 0))).pair('Cash expenses', money(-x.cashExpenses)).pair('Cash refunds', money(-(x.refunds.find((p) => p.method === 'cash')?.amount ?? 0)))
+  if (x.duesIn) b.pair('Dues received', money(x.duesIn))
+  if (x.partiesOut) b.pair('Suppliers and staff', money(-x.partiesOut))
   b.rule().pair('EXPECTED', money(x.expectedCash), { bold: true, big: true })
   if (r.countedCash !== null) b.pair('COUNTED', money(r.countedCash), { bold: true, big: true }).pair('Difference', money(r.countedCash - x.expectedCash), { bold: true })
   if (r.note) b.rule().line(r.note)
@@ -258,6 +264,8 @@ export function dayDoc(d: DayReportData, day: string, s: Settings, columns: numb
   }
   if (d.expenses.length) part('EXPENSES')
   for (const e of d.expenses) b.pair(e.category, money(e.amount))
+  if (d.parties?.length) part('OTHER MONEY')
+  for (const e of d.parties ?? []) b.pair(e.label, money(e.amount))
   if (d.shifts.length) part('CASH')
   for (const x of d.shifts) {
     b.line(`${x.opened} to ${x.closed ?? 'still open'}`).pair('Expected', money(x.expected), {}, 2)

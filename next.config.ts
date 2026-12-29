@@ -1,7 +1,7 @@
 import type { NextConfig } from 'next'
 
 const config: NextConfig = {
-  serverExternalPackages: ['pg', '@prisma/client', '@prisma/adapter-pg'],
+  serverExternalPackages: ['pg', '@prisma/client', '@prisma/adapter-pg', 'pdfkit', 'dejavu-fonts-ttf'],
   poweredByHeader: false,
   devIndicators: false,
   images: { unoptimized: true },

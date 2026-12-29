@@ -1,6 +1,7 @@
 import readExcel from 'read-excel-file/node'
 import writeExcel, { type Row as XRow } from 'write-excel-file/node'
 import { AppError } from '../errors'
+import { QUOTE_CATEGORIES, quoteText } from '../quotes'
 import type { Tx } from './db'
 import { getMenu } from './menu'
 import type { Report } from './reports'
@@ -187,5 +188,46 @@ export async function importMenu(tx: Tx, file: Buffer): Promise<ImportResult> {
     result[old ? 'changed' : 'added']++
   }
   if (problems.length) throw new AppError(400, 'BAD_ROWS', `Nothing was imported. ${problems.length} problem${problems.length > 1 ? 's' : ''} in the file.`, problems.slice(0, 50))
+  return result
+}
+
+const QUOTE = ['ID', 'Quote', 'Category', 'Active']
+export async function quotesToExcel(db: Tx): Promise<Buffer> {
+  const rows = (await db.quote.findMany({ orderBy: [{ category: 'asc' }, { id: 'asc' }] })).map((q): XRow => [cell(q.id), cell(q.text), cell(q.category), cell(yes(q.active))])
+  return writeExcel([{ sheet: 'Quotes', data: [head(QUOTE), ...rows], columns: [{ width: 8 }, { width: 70 }, { width: 26 }, { width: 10 }], stickyRowsCount: 1 }]).toBuffer()
+}
+
+/** Add or update quotes. Rows with an ID change that quote, others are added unless the same words are there already. */
+export async function importQuotes(tx: Tx, file: Buffer): Promise<{ added: number; changed: number; same: number }> {
+  let rows: unknown[][]
+  try {
+    rows = ((await readExcel(file)) as unknown as { data: unknown[][] }[])[0]?.data ?? []
+  } catch {
+    throw new AppError(400, 'BAD_FILE', 'This is not an Excel (.xlsx) file.')
+  }
+  const header = (rows[0] ?? []).map((h) => String(h ?? '').trim().toLowerCase())
+  if (!header.includes('quote') || !header.includes('category')) throw new AppError(400, 'BAD_FILE', 'The first row needs the columns "Quote" and "Category". Export the list once to see the layout.')
+  const old = await tx.quote.findMany()
+  const seen = new Set<string>()
+  const result = { added: 0, changed: 0, same: 0 }
+  const problems: string[] = []
+  for (const [i, r] of rows.slice(1).entries()) {
+    const at = (c: string) => String(r[header.indexOf(c)] ?? '').trim()
+    if (!at('quote')) continue
+    const t = quoteText.safeParse(at('quote'))
+    const category = QUOTE_CATEGORIES.find((c) => c.toLowerCase() === at('category').toLowerCase())
+    if (!t.success) problems.push(`Row ${i + 2}: ${t.error.issues[0].message}`)
+    if (!category) problems.push(`Row ${i + 2}: "${at('category')}" is not one of the categories`)
+    if (!t.success || !category || seen.has(t.data.toLowerCase())) continue
+    seen.add(t.data.toLowerCase())
+    const data = { text: t.data, category, active: !/^(no|n|false|0)$/i.test(at('active')) }
+    const same = old.find((q) => q.text.toLowerCase() === t.data.toLowerCase())
+    const target = old.find((q) => String(q.id) === at('id')) ?? same
+    if (same && target && same.id !== target.id) problems.push(`Row ${i + 2}: this quote is already in the list as number ${same.id}`)
+    else if (!target) (await tx.quote.create({ data }), result.added++)
+    else if (target.text === data.text && target.category === data.category && target.active === data.active) result.same++
+    else (await tx.quote.update({ where: { id: target.id }, data }), result.changed++)
+  }
+  if (problems.length) throw new AppError(400, 'BAD_ROWS', `Nothing was imported. ${problems.slice(0, 8).join('. ')}${problems.length > 8 ? `. And ${problems.length - 8} more` : ''}.`)
   return result
 }

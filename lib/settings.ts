@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { EDITABLE_ROLES, hasPage, PERM_IDS } from './perms'
+import { QUOTE_CATEGORIES } from './quotes'
 
 const text = (max: number) => z.string().trim().max(max)
 const prefix = (max: number) => text(max).regex(/^[A-Za-z0-9]+$/, `Prefixes use 1 to ${max} letters or numbers`)
@@ -60,6 +61,23 @@ export const settingsSchema = z.object({
     pointValue: z.number().int().min(1).max(10000),
     minRedeem: z.number().int().min(1).max(100000),
   }),
+  whatsapp: z.object({
+    enabled: z.boolean(),
+    countryCode: text(4).regex(/^[1-9]\d{0,3}$/, 'The country code is 1 to 4 digits, like 91'),
+    template: text(1500).min(1, 'The WhatsApp message is empty'),
+    /** Where customers can reach this program or its cloud copy. Empty: messages carry no link. */
+    publicUrl: text(200).regex(/^(https:\/\/[^\s/?#]+)?$/, 'The public address looks like https://bills.example.com'),
+    /** 0: links do not expire. */
+    linkDays: z.number().int().min(0).max(3650),
+  }),
+  quotes: z.object({
+    enabled: z.boolean(),
+    categories: z.array(z.enum(QUOTE_CATEGORIES)),
+    /** Print this one on every bill instead of a random one. */
+    defaultId: z.number().int().positive().nullable(),
+    onKot: z.boolean(),
+  }),
+  accounts: z.object({ lockedUntil: z.string().regex(/^(\d{4}-\d\d-\d\d)?$/) }),
   backup: z.object({
     keepDays: z.number().int().min(7).max(365),
     /** A second place for every backup, such as a USB drive. */
@@ -79,7 +97,7 @@ export const DEFAULT_SETTINGS: Settings = {
   kot: { title: '', showPrices: false, showCustomer: true, quickNotes: ['Less spicy', 'Extra spicy', 'No onion', 'No garlic', 'Pack separately'] },
   cancelSlip: { title: 'BILL CANCELLED', footer: '', autoPrint: true },
   refundSlip: { title: 'CREDIT NOTE (REFUND)', footer: '', signature: true, autoPrint: true },
-  payments: [{ id: 'cash', label: 'Cash', active: true }, { id: 'upi', label: 'UPI', active: true }, { id: 'card', label: 'Card', active: true }, { id: 'other', label: 'Other', active: true }],
+  payments: [{ id: 'cash', label: 'Cash', active: true }, { id: 'upi', label: 'UPI', active: true }, { id: 'card', label: 'Card', active: true }, { id: 'other', label: 'Other', active: true }, { id: 'credit', label: 'Pay later', active: false }],
   pos: {
     stockWhen: 'bill',
     printDayReport: true,
@@ -90,6 +108,25 @@ export const DEFAULT_SETTINGS: Settings = {
     expenseCategories: ['Ingredients', 'Gas', 'Electricity', 'Rent', 'Salaries', 'Repairs', 'Packaging', 'Transport', 'Other'],
   },
   loyalty: { enabled: false, earnPer100: 5, pointValue: 25, minRedeem: 50 },
+  whatsapp: {
+    enabled: true, countryCode: '91', publicUrl: '', linkDays: 30,
+    template: `Hello {customer_name}! 👋
+
+Thank you for visiting {shop_name}! Your order is complete.
+
+Invoice No: {invoice_number}
+Order Total: ₹{total_amount}
+Payment: {payment_method}
+
+Your bill: {invoice_link}
+
+Today's vibe: "{quote}"
+
+Hope to see you again soon!
+Thank you for choosing {shop_name}.`,
+  },
+  quotes: { enabled: true, categories: [...QUOTE_CATEGORIES], defaultId: null, onKot: false },
+  accounts: { lockedUntil: '' },
   backup: { keepDays: 30, folder: '' },
   permissions: {},
 }
@@ -97,9 +134,11 @@ export const DEFAULT_SETTINGS: Settings = {
 /** Fill in anything a saved copy does not have yet, e.g. after an update. */
 export function withDefaults(saved: unknown): Settings {
   const s = (saved ?? {}) as Record<string, object>
-  return Object.fromEntries(
+  const all = Object.fromEntries(
     Object.entries(DEFAULT_SETTINGS).map(([k, d]) => [k, Array.isArray(d) ? (s[k] ?? d) : { ...d, ...s[k] }]),
   ) as unknown as Settings
+  if (!all.payments.some((m) => m.id === 'credit')) all.payments = [...all.payments, DEFAULT_SETTINGS.payments.at(-1)!]
+  return all
 }
 
 export const printerSchema = z

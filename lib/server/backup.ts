@@ -37,6 +37,8 @@ export async function restoreFrom(url: string, file: string) {
     const list = await tables(c)
     if ((await c.query('SELECT 1 FROM "User" LIMIT 1')).rowCount) throw new Error('This database already has data. Restore into an empty one.')
     await beginCopy(c)
+    // A new database comes with a chart of accounts, quotes and work shifts; the backup has the real ones.
+    for (const t of list.toReversed()) await c.query(`DELETE FROM "${t}"`)
     const { rows } = await c.query('SELECT migration_name FROM _prisma_migrations ORDER BY migration_name DESC LIMIT 1')
     let ended = false
     let count = 0

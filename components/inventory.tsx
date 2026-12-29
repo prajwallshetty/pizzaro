@@ -14,7 +14,7 @@ import { Field, Input, MoneyInput, Segmented, Select } from './ui/form'
 type Data = OutputOf<'inventory.get'>
 type Item = Data['items'][number]
 type Tab = 'stock' | 'recipes' | 'purchases' | 'suppliers' | 'moves'
-const KIND: Record<StockKind, string> = { opening: 'Opening stock', purchase: 'Bought', sale: 'Sold', sale_return: 'Returned', wastage: 'Wasted', adjustment: 'Count corrected', transfer_out: 'Moved out', transfer_in: 'Moved in' }
+const KIND: Record<StockKind, string> = { opening: 'Opening stock', purchase: 'Bought', sale: 'Sold', sale_return: 'Returned', wastage: 'Wasted', adjustment: 'Count corrected', transfer_out: 'Moved out', purchase_return: 'Returned to supplier', transfer_in: 'Moved in' }
 const q3 = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 
 export function Inventory({ today, cloud }: { today: string; cloud: boolean }) {

@@ -1,3 +1,4 @@
+import { PERM_IDS } from '@/lib/perms'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import writeExcel from 'write-excel-file/node'
 import readExcel from 'read-excel-file/node'
@@ -11,7 +12,7 @@ import { importMenu, menuToExcel, reportToExcel } from '@/lib/server/excel'
 import { getMenu } from '@/lib/server/menu'
 import { cancelOrder, refundOrder } from '@/lib/server/orders'
 import { addExpense, closeShift } from '@/lib/server/register'
-import { REPORTS, runReport } from '@/lib/server/reports'
+import { allReports, runReport } from '@/lib/server/reports'
 import { recordPurchase } from '@/lib/server/stock'
 import { newShop, NOON, ref, sell, type Shop } from './helpers'
 
@@ -28,7 +29,7 @@ beforeAll(async () => {
   const { db } = shop
   const kitchen = await db.location.create({ data: { name: 'Kitchen', isDefault: true } })
   const cheese = await db.ingredient.create({ data: { name: 'Mozzarella', unit: 'g' } })
-  await inTx(db, (tx) => recordPurchase(tx, { clientRef: ref(), supplierId: null, billNo: '7', date: day.from, locationId: kitchen.id, note: '', lines: [{ ingredientId: cheese.id, qty: 10000, amount: 4000_00 }] }, 'Asha'))
+  await inTx(db, (tx) => recordPurchase(tx, { clientRef: ref(), gst: 0, supplierId: null, billNo: '7', date: day.from, locationId: kitchen.id, note: '', lines: [{ ingredientId: cheese.id, qty: 10000, amount: 4000_00 }] }, 'Asha'))
   await db.recipeLine.create({ data: { productId: shop.id('Margherita'), sizeId: null, ingredientId: cheese.id, qty: 100 } })
 
   const a = await sell(shop, [shop.line('Margherita', { s: 'M', qty: 2 })], { type: 'dine_in' }) // 558 + 5% = 585.90 -> 586
@@ -41,7 +42,7 @@ beforeAll(async () => {
 })
 afterAll(() => shop.close())
 
-const totals = async (id: string) => (await runReport(shop.db, id, day)).totals!
+const totals = async (id: string) => (await runReport(shop.db, id, day, PERM_IDS)).totals!
 
 it('agrees with itself across reports', async () => {
   expect(await totals('daily')).toMatchObject({ bills: 2, gross: 858_00, discount: 30_00, taxable: 828_00, total: 870_00, refunds: 293_00, net: 577_00 })
@@ -72,8 +73,8 @@ it('estimates profit from sales without GST, food used and expenses', async () =
 })
 
 it('runs every report and exports it to Excel', async () => {
-  for (const r of REPORTS) {
-    const report = await runReport(shop.db, r.id, day)
+  for (const r of allReports()) {
+    const report = await runReport(shop.db, r.id, day, PERM_IDS)
     const sheet = (await readExcel(await reportToExcel(report))) as unknown as { data: unknown[][] }[]
     expect(sheet[0].data[0]).toEqual(report.columns.map((c) => c.label || null))
     expect(sheet[0].data).toHaveLength(1 + report.rows.length + (report.totals ? 1 : 0))

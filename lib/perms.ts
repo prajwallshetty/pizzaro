@@ -14,9 +14,14 @@ export const PERMS = {
   register: ['Open, count and close the cash register', ['manager', 'cashier']],
   expenses: ['Record expenses', ['manager', 'cashier']],
   'expenses.void': ['Remove an expense', ['manager']],
+  'customers.due': ['Take money customers owe', ['manager', 'cashier']],
   'menu.sellout': ['Mark items as sold out', ['manager', 'cashier', 'kitchen']],
   'menu.edit': ['Change the menu, prices, offers and coupons', ['manager']],
   inventory: ['Stock, purchases and recipes', ['manager', 'inventory']],
+  quotes: ['Quotes on bills', ['manager']],
+  attendance: ['Mark attendance, shifts and schedules', ['manager']],
+  payroll: ['Salaries, advances and payslips', []],
+  accounts: ['Accounts, ledgers and supplier payments', []],
   reports: ['Reports and day reports', ['manager']],
   audit: ['Activity and login history', ['manager']],
   staff: ['Staff accounts', []],
@@ -41,7 +46,7 @@ export const can = (who: { perms: Perm[] }, perm: Perm) => who.perms.includes(pe
 /** Screens and what each needs, in the order used to pick someone's first page. */
 const PAGES: [string, Perm][] = [
   ['/', 'dashboard'], ['/pos', 'pos'], ['/kitchen', 'kitchen'], ['/inventory', 'inventory'], ['/register', 'register'], ['/expenses', 'expenses'],
-  ['/customers', 'customers'], ['/menu', 'menu.sellout'], ['/reports', 'reports'], ['/staff', 'audit'], ['/settings', 'settings'],
+  ['/customers', 'customers'], ['/menu', 'menu.sellout'], ['/quotes', 'quotes'], ['/accounts', 'accounts'], ['/attendance', 'attendance'], ['/reports', 'reports'], ['/staff', 'audit'], ['/settings', 'settings'],
 ]
 const FIRST: Partial<Record<Role, string>> = { cashier: '/pos', kitchen: '/kitchen', inventory: '/inventory' }
 export const hasPage = (perms: string[]) => PAGES.some(([, p]) => perms.includes(p))
