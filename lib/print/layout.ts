@@ -1,10 +1,10 @@
 import { money, pct } from '../pricing'
-import type { Closing, DayReport } from '../reports'
+import type { ShiftSummary } from '../server/register'
 import type { Settings } from '../settings'
-import { PAYMENT_LABEL, type Order } from '../types'
+import { PAY_LABEL, TYPE_LABEL, type KotLine, type OrderDTO, type OrderType, type RefundDTO } from '../types'
 
 /** One printed row. `big` doubles height; `wide` doubles width too, so half as many characters fit. */
-export type Row = { text: string; bold?: boolean; big?: boolean; wide?: boolean; center?: boolean }
+export type Row = { text: string; bold?: boolean; big?: boolean; wide?: boolean; center?: boolean; logo?: boolean }
 export type Doc = Row[]
 
 /** Word-wrap; words longer than a row are split rather than cut off. */
@@ -54,123 +54,172 @@ class Builder {
   }
 }
 
-export function kotDoc(o: Order, s: Settings, opts: { reprint?: boolean; cancelled?: boolean } = {}): Doc {
-  const b = new Builder(s.printers.kitchen.columns)
-  b.line(s.shop.name, { center: true, bold: true })
-  if (opts.cancelled) b.line('*** CANCELLED ***', { center: true, bold: true, wide: true, big: true })
-  if (opts.cancelled) b.line('DO NOT PREPARE', { center: true, bold: true })
-  if (opts.reprint) b.line('** REPRINT **', { center: true, bold: true, big: true })
-  b.line(`ORDER ${o.orderNo}`, { center: true, bold: true, wide: true, big: true })
-  b.line(o.when, { center: true }).rule('=')
-  o.items.forEach((i, n) => {
+export type KotTicket = {
+  shop: string
+  orderNo: string
+  number: number
+  kind: 'new' | 'change' | 'cancel'
+  type: OrderType
+  tableName: string
+  customer: string
+  when: string
+  note: string
+  lines: KotLine[]
+  reprint: boolean
+  showPrices: boolean
+}
+
+export function kotDoc(k: KotTicket, columns: number): Doc {
+  const b = new Builder(columns)
+  const loud = { center: true, bold: true, big: true }
+  b.line(k.shop, { center: true, bold: true })
+  if (k.kind === 'cancel') b.line('*** CANCELLED ***', { ...loud, wide: true }).line('DO NOT PREPARE', { center: true, bold: true })
+  if (k.kind === 'change') b.line('* ORDER CHANGED *', { ...loud, wide: true })
+  if (k.reprint) b.line('** REPRINT **', loud)
+  b.line(`ORDER ${k.orderNo}`, { ...loud, wide: true })
+  b.line(k.tableName ? `${TYPE_LABEL[k.type].toUpperCase()} - TABLE ${k.tableName}` : TYPE_LABEL[k.type].toUpperCase(), loud)
+  b.line(`KOT ${k.number}   ${k.when}`, { center: true })
+  if (k.customer) b.line(k.customer, { center: true })
+  b.rule('=')
+  k.lines.forEach((l, n) => {
     if (n) b.rule()
-    b.line(`${i.qty} x ${i.name}`, { bold: true, big: true })
-    const spec = [i.size, i.crust?.name].filter(Boolean).join(' | ')
-    if (spec) b.line(spec.toUpperCase(), { bold: true }, 4)
-    for (const t of i.toppings) b.line(`+ ${t.name}`, {}, 4)
-    if (i.note) b.line(`>> ${i.note}`, { bold: true }, 4)
-    if (s.kot.showPrices) b.pair('', money(i.lineTotal))
+    const qty = Math.abs(l.qty)
+    // In a changed order each row says what to do.
+    const verb = k.kind === 'change' ? (l.qty < 0 ? 'CANCEL ' : 'ADD ') : ''
+    b.line(`${verb}${qty} x ${l.name}`, { bold: true, big: true })
+    if (l.size) b.line(l.size.toUpperCase(), { bold: true }, 4)
+    for (const p of l.parts) b.line(`- ${p}`, { bold: true }, 4)
+    for (const m of l.mods) b.line(`+ ${m}`, {}, 4)
+    if (l.note) b.line(`>> ${l.note}`, { bold: true }, 4)
+    if (k.showPrices && k.kind !== 'cancel') b.pair('', money(l.amount))
   })
   b.rule('=')
-  if (o.note) b.line(`NOTE: ${o.note}`, { bold: true, big: true }).rule()
-  if (opts.cancelled && o.cancelReason) b.line(`Reason: ${o.cancelReason}`)
-  if (s.kot.showPrices) b.pair('Bill total', money(o.total))
-  b.line(`Total items: ${o.items.reduce((a, i) => a + i.qty, 0)}`, { bold: true })
+  if (k.note) b.line(`${k.kind === 'cancel' ? 'Reason' : 'NOTE'}: ${k.note}`, { bold: true, big: k.kind !== 'cancel' })
+  if (k.kind !== 'change') b.line(`Total items: ${k.lines.reduce((a, l) => a + Math.abs(l.qty), 0)}`, { bold: true })
   return b.rows
 }
 
-export function receiptDoc(o: Order, s: Settings, opts: { reprint?: boolean } = {}): Doc {
-  const cols = s.printers.customer.columns
-  const b = new Builder(cols)
-  // Shop details as they were when the bill was made.
-  const shop = o.shop
-  b.line(shop.name, { center: true, bold: true, wide: true, big: true })
+function header(b: Builder, s: Settings, o: OrderDTO) {
+  const shop = o.shop ?? s.shop // details as they were when the bill was made
+  const compact = s.receipt.template === 'compact'
+  if (s.receipt.showLogo && !compact) b.rows.push({ text: '', logo: true })
+  // The logo already carries the name; print it only when the business name says something else.
+  if (compact || !s.receipt.showLogo || shop.name.toLowerCase() !== 'pizzaro')
+    b.line(shop.name, { center: true, bold: true, wide: !compact, big: true })
   if (s.receipt.header) b.line(s.receipt.header, { center: true })
   if (shop.address) b.line(shop.address, { center: true })
   if (shop.phone) b.line(`Ph: ${shop.phone}`, { center: true })
   if (shop.gstin) b.line(`GSTIN: ${shop.gstin}`, { center: true })
   if (shop.fssai) b.line(`FSSAI: ${shop.fssai}`, { center: true })
   b.rule()
-  b.line(shop.gstin && o.taxGroups.length ? 'TAX INVOICE' : 'BILL', { center: true, bold: true })
+  return shop
+}
+
+export function receiptDoc(o: OrderDTO, s: Settings, columns: number, opts: { reprint?: boolean } = {}): Doc {
+  const b = new Builder(columns)
+  const compact = s.receipt.template === 'compact'
+  const detailed = s.receipt.template === 'detailed'
+  const shop = header(b, s, o)
+  b.line(!o.invoiceNo ? 'ESTIMATE - NOT A BILL' : shop.gstin && o.taxGroups.length ? 'TAX INVOICE' : 'BILL', { center: true, bold: true })
   if (o.status === 'cancelled') b.line('*** CANCELLED ***', { center: true, bold: true, big: true })
   if (opts.reprint) b.line('(Duplicate copy)', { center: true })
-  b.line(`Invoice: ${o.invoiceNo}`).line(`Order: ${o.orderNo}`, { bold: true }).line(`Date: ${o.when}`)
+  if (o.invoiceNo) b.line(`Invoice: ${o.invoiceNo}`)
+  b.line(`Order: ${o.orderNo}  ${TYPE_LABEL[o.type]}${o.tableName && `, table ${o.tableName}`}`, { bold: true })
+  b.line(`Date: ${o.confirmedWhen ?? o.createdWhen}`)
+  if (!compact) b.line(`Cashier: ${o.userName}`)
+  if (o.customerName || o.mobile) b.line(`Customer: ${[o.customerName, o.mobile].filter(Boolean).join(', ')}`)
+  if (o.customer?.gstin) b.line(`Customer GSTIN: ${o.customer.gstin}`)
+  if (o.type === 'delivery' && o.address) b.line(`Deliver to: ${o.address}`)
   b.rule()
 
-  const wide = cols >= 42
+  const wide = columns >= 42
   // 42+ columns: item | qty | rate | amount. Narrow paper: name, then "qty x rate   amount".
-  const nameW = cols - 24
+  const nameW = columns - 24
   const cells = (q: string, r: string, a: string) => q.padStart(4) + r.padStart(10) + a.padStart(10)
   if (wide) b.rows.push({ text: 'Item'.padEnd(nameW) + cells('Qty', 'Rate', 'Amount'), bold: true })
   else b.pair('Item', 'Amount', { bold: true })
   b.rule()
   for (const i of o.items) {
     const name = i.size ? `${i.name} (${i.size})` : i.name
-    // The amount column shows the whole line; add-ons below explain the rate.
-    if (wide) {
+    if (wide)
       wrap(name, nameW - 1).forEach((t, n) =>
-        b.rows.push({
-          text: n ? t : t.padEnd(nameW) + cells(String(i.qty), money(i.unitPrice), money(i.lineTotal)),
-        }),
+        b.rows.push({ text: n ? t : t.padEnd(nameW) + cells(String(i.qty), money(i.unitPrice), money(i.lineTotal)) }),
       )
-    } else {
-      b.line(name).pair(`${i.qty} x ${money(i.unitPrice)}`, money(i.lineTotal), {}, 1)
-    }
-    const extras = [...(i.crust ? [i.crust] : []), ...i.toppings]
-    for (const x of extras) b.line(`+ ${x.name}${x.price ? ` @ ${money(x.price)}` : ''}`, {}, 2)
+    else b.line(name).pair(`${i.qty} x ${money(i.unitPrice)}`, money(i.lineTotal), {}, 1)
+    if (i.config.choices.length) for (const p of i.parts) b.line(`- ${p.name}`, {}, 2)
+    if (compact && i.mods.length) b.line(`+ ${i.mods.map((m) => m.name).join(', ')}`, {}, 2)
+    if (!compact) for (const m of i.mods) b.line(`+ ${m.name}${m.price ? ` @ ${money(m.price)}` : ''}`, {}, 2)
+    if (detailed) b.line([i.hsn && `HSN ${i.hsn}`, `GST ${pct(i.gstBps)}`].filter(Boolean).join('  '), {}, 2)
   }
-  b.rule()
-  b.pair('Subtotal', money(o.subtotal))
-  if (o.discount)
-    b.pair(
-      `Discount${o.discountRule.type === 'percent' ? ` (${pct(o.discountRule.value)})` : ''}`,
-      `-${money(o.discount)}`,
-    )
+  b.rule().pair('Subtotal', money(o.subtotal))
+  if (o.billDiscount) b.pair(o.discountLabel || 'Discount', `-${money(o.billDiscount)}`)
+  if (o.pointsDiscount) b.pair(`Loyalty points (${o.points})`, `-${money(o.pointsDiscount)}`)
   if (o.taxGroups.length) {
-    if (o.discount || o.gstInclusive) b.pair('Taxable value', money(o.taxable))
+    if (o.discount || o.gstInclusive || detailed) b.pair('Taxable value', money(o.taxable))
     for (const g of o.taxGroups) {
-      b.pair(`CGST @ ${pct(g.bps / 2)}`, money(g.cgst))
-      b.pair(`SGST @ ${pct(g.bps / 2)}`, money(g.sgst))
+      if (detailed && o.taxGroups.length > 1) b.line(`On ${money(g.taxable)}:`)
+      b.pair(`CGST @ ${pct(g.bps / 2)}`, money(g.cgst)).pair(`SGST @ ${pct(g.bps / 2)}`, money(g.sgst))
     }
   }
   if (o.roundOff) b.pair('Round off', money(o.roundOff))
-  b.rule('=')
-  b.pair('TOTAL', `Rs.${money(o.total)}`, { bold: true, big: true })
-  b.rule('=')
+  b.rule('=').pair('TOTAL', `Rs.${money(o.total)}`, { bold: true, big: true }).rule('=')
   if (o.taxGroups.length && o.gstInclusive) b.line('Prices include GST')
-  b.pair('Paid by', PAYMENT_LABEL[o.paymentMethod] + (o.paymentNote ? ` (${o.paymentNote})` : ''))
+  for (const p of o.payments) b.pair(`Paid by ${PAY_LABEL[p.method]}${p.ref && ` (${p.ref})`}`, money(p.amount))
+  for (const r of o.refunds) b.pair(`Refunded ${r.number}`, `-${money(r.amount)}`)
+  if (o.customer && o.pointsEarned) b.line(`Points earned: ${o.pointsEarned}`)
   if (s.receipt.footer) (b.rows.push({ text: '' }), b.line(s.receipt.footer, { center: true }))
   return b.rows
 }
 
-export function closingDoc(r: DayReport, closing: Closing | null, s: Settings): Doc {
-  const b = new Builder(s.printers.customer.columns)
-  b.line(s.shop.name, { center: true, bold: true }).line('DAILY CLOSING REPORT', { center: true, bold: true, big: true })
-  b.line(`Business date: ${r.date}`, { center: true })
-  if (closing) b.line(`Closed: ${closing.closedAt}`, { center: true })
+export function refundDoc(o: OrderDTO, r: RefundDTO, s: Settings, columns: number, opts: { reprint?: boolean } = {}): Doc {
+  const b = new Builder(columns)
+  header(b, s, o)
+  b.line('CREDIT NOTE (REFUND)', { center: true, bold: true, big: true })
+  if (opts.reprint) b.line('(Duplicate copy)', { center: true })
+  b.line(`No: ${r.number}`).line(`Date: ${r.when}`).line(`Against invoice: ${o.invoiceNo}`).rule()
+  for (const i of r.items) b.pair(`${i.qty} x ${i.name}`, money(i.amount))
   b.rule()
-  b.pair('Bills', String(r.bills)).pair('Items sold', String(r.itemsSold))
-  if (r.firstInvoice) b.line(`Invoices: ${r.firstInvoice} to ${r.lastInvoice}`)
-  b.rule().pair('Item sales', money(r.subtotal)).pair('Discounts', money(-r.discount))
-  b.pair('Taxable value', money(r.taxable))
-  for (const g of r.taxGroups) b.pair(`GST @ ${pct(g.bps)} (CGST+SGST)`, money(g.cgst + g.sgst))
-  b.pair('Round off', money(r.roundOff)).pair('NET SALES', `Rs.${money(r.total)}`, { bold: true, big: true }).rule()
-  for (const p of r.payments) b.pair(`${PAYMENT_LABEL[p.method]} (${p.bills})`, money(p.total))
-  if (closing && closing.countedCash !== null) {
-    const expected = r.payments.find((p) => p.method === 'cash')?.total ?? 0
-    b.rule().pair('Cash counted', money(closing.countedCash))
-    b.pair('Difference', money(closing.countedCash - expected), { bold: true })
-  }
-  b.rule().pair(`Cancelled bills (${r.cancelled.length})`, money(r.cancelled.reduce((a, c) => a + c.total, 0)))
-  b.pair('Reprints', String(r.reprints.length))
-  if (closing?.note) b.rule().line(closing.note)
+  if (r.cgst || r.sgst) b.line('Includes GST:').pair('CGST', money(r.cgst), {}, 1).pair('SGST', money(r.sgst), {}, 1)
+  b.rule('=').pair('REFUND', `Rs.${money(r.amount)}`, { bold: true, big: true }).rule('=')
+  b.pair('Paid back by', PAY_LABEL[r.method]).line(`Reason: ${r.reason}`)
+  b.rows.push({ text: '' }, { text: '' })
+  return b.line('Customer signature: ______________').rows
+}
+
+export type ShiftReport = {
+  openedBy: string
+  openedWhen: string
+  closedBy: string | null
+  closedWhen: string | null
+  openingCash: number
+  countedCash: number | null
+  note: string
+  summary: ShiftSummary
+}
+
+export function shiftDoc(r: ShiftReport, s: Settings, columns: number): Doc {
+  const b = new Builder(columns)
+  const x = r.summary
+  b.line(s.shop.name, { center: true, bold: true }).line('SHIFT REPORT', { center: true, bold: true, big: true })
+  b.line(`Opened: ${r.openedWhen} by ${r.openedBy}`)
+  if (r.closedWhen) b.line(`Closed: ${r.closedWhen} by ${r.closedBy}`)
+  b.rule().pair(`Sales (${x.bills} bills)`, money(x.sales), { bold: true })
+  for (const p of x.payments) if (p.amount) b.pair(PAY_LABEL[p.method], money(p.amount), {}, 2)
+  for (const p of x.refunds) if (p.amount) b.pair(`Refunds, ${PAY_LABEL[p.method]}`, money(-p.amount))
+  if (x.cancelled.count) b.pair(`Cancelled (${x.cancelled.count})`, money(x.cancelled.amount))
+  b.rule().line('CASH DRAWER', { bold: true })
+  b.pair('Opening cash', money(r.openingCash)).pair('Cash sales', money(x.payments[0].amount))
+  b.pair('Cash in', money(x.cashIn)).pair('Cash out', money(-x.cashOut)).pair('Cash expenses', money(-x.cashExpenses)).pair('Cash refunds', money(-x.refunds[0].amount))
+  b.rule().pair('EXPECTED', money(x.expectedCash), { bold: true, big: true })
+  if (r.countedCash !== null) b.pair('COUNTED', money(r.countedCash), { bold: true, big: true }).pair('Difference', money(r.countedCash - x.expectedCash), { bold: true })
+  if (r.note) b.rule().line(r.note)
   return b.rows
 }
 
-export function testDoc(role: string, columns: number, when: string): Doc {
+export function testDoc(name: string, columns: number, when: string): Doc {
   const b = new Builder(columns)
   b.line('PRINTER TEST', { center: true, bold: true, wide: true, big: true })
-  b.line(`${role} printer is working`, { center: true }).line(when, { center: true }).rule('=')
+  b.line(`${name} is working`, { center: true }).line(when, { center: true }).rule('=')
   b.line(`If this row fits on one line, ${columns} columns is right:`)
   b.rows.push({ text: '1234567890'.repeat(5).slice(0, columns) })
   b.rule('=')
@@ -181,6 +230,7 @@ export function testDoc(role: string, columns: number, when: string): Doc {
 export function docText(doc: Doc, columns: number): string {
   return doc
     .map((r) => {
+      if (r.logo) return ''
       const width = r.wide ? Math.floor(columns / 2) : columns
       const t = r.center ? ' '.repeat(Math.max(0, Math.floor((width - r.text.length) / 2))) + r.text : r.text
       return r.wide ? ' '.repeat(Math.max(0, Math.floor((columns - r.text.length) / 2))) + r.text : t

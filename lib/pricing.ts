@@ -2,7 +2,6 @@
 // (authoritative totals), so both always agree. All money is integer paise and
 // all rates are integer basis points (5% = 500); no floats are ever stored.
 
-export type Discount = { type: 'flat' | 'percent'; value: number }
 export type PricedLine = { unit: number; qty: number; gstBps: number }
 export type TaxRules = { enabled: boolean; inclusive: boolean; roundOff: boolean }
 export type TaxGroup = { bps: number; taxable: number; cgst: number; sgst: number }
@@ -15,25 +14,28 @@ export type Totals = {
   roundOff: number
   total: number
   groups: TaxGroup[]
+  /** Each line's share of the total, for refunds. Adds up to exactly `total`. */
+  nets: number[]
 }
 
-export function calcBill(lines: PricedLine[], discount: Discount, tax: TaxRules): Totals {
+export function calcBill(lines: PricedLine[], discount: number, tax: TaxRules): Totals {
   const gross = lines.map((l) => l.unit * l.qty)
   const subtotal = gross.reduce((a, b) => a + b, 0)
-  const wanted =
-    discount.type === 'percent' ? Math.round((subtotal * discount.value) / 10000) : discount.value
-  const off = Math.max(0, Math.min(subtotal, wanted))
+  const off = Math.max(0, Math.min(subtotal, discount))
 
   // Spread the discount over lines proportionally. Rounding the running total
   // (not each share) guarantees the shares add up to exactly `off`.
   const net = new Map<number, number>()
   let running = 0
   let given = 0
+  const weights: number[] = []
   lines.forEach((l, i) => {
     running += gross[i]
     const upTo = subtotal ? Math.round((off * running) / subtotal) : 0
     const bps = tax.enabled ? l.gstBps : 0
-    net.set(bps, (net.get(bps) ?? 0) + gross[i] - (upTo - given))
+    const after = gross[i] - (upTo - given)
+    net.set(bps, (net.get(bps) ?? 0) + after)
+    weights.push(tax.inclusive ? after : after * (1 + bps / 10000))
     given = upTo
   })
 
@@ -50,7 +52,18 @@ export function calcBill(lines: PricedLine[], discount: Discount, tax: TaxRules)
   const sum = (k: 'taxable' | 'cgst' | 'sgst') => groups.reduce((a, g) => a + g[k], 0)
   const exact = sum('taxable') + sum('cgst') + sum('sgst')
   const total = tax.roundOff ? Math.round(exact / 100) * 100 : exact
+  const allWeights = weights.reduce((a, b) => a + b, 0)
+  let seen = 0
+  let shared = 0
+  const nets = weights.map((w, i) => {
+    seen += w
+    const upTo = i === weights.length - 1 ? total : allWeights ? Math.round((total * seen) / allWeights) : 0
+    const share = upTo - shared
+    shared = upTo
+    return share
+  })
   return {
+    nets,
     subtotal,
     discount: off,
     taxable: sum('taxable'),
@@ -69,6 +82,12 @@ export function money(paise: number): string {
   return `${sign}${Number(r).toLocaleString('en-IN')}.${p}`
 }
 
+/** GST contained in an amount that includes it. */
+export function taxInside(amount: number, bps: number): TaxGroup {
+  const half = Math.round((amount * bps) / (10000 + bps) / 2)
+  return { bps, taxable: amount - 2 * half, cgst: half, sgst: half }
+}
+
 /** For screens: whole rupees lose the decimals. */
 export const rupees = (paise: number) =>
   paise % 100 === 0 ? `₹${money(paise).slice(0, -3)}` : `₹${money(paise)}`
@@ -81,3 +100,19 @@ export function toPaise(text: string): number | null {
 }
 
 export const pct = (bps: number) => `${bps / 100}%`
+
+const ONES = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen']
+const TENS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety']
+function words(n: number): string {
+  if (n < 20) return ONES[n]
+  if (n < 100) return `${TENS[Math.floor(n / 10)]} ${ONES[n % 10]}`
+  for (const [size, name] of [[1e7, 'Crore'], [1e5, 'Lakh'], [1000, 'Thousand'], [100, 'Hundred']] as const)
+    if (n >= size) return `${words(Math.floor(n / size))} ${name} ${words(n % size)}`
+  return ''
+}
+/** 12345600 -> "One Lakh Twenty Three Thousand Four Hundred Fifty Six Rupees only" */
+export function inWords(paise: number): string {
+  const [r, p] = [Math.floor(paise / 100), paise % 100]
+  const text = `${r ? words(r) : 'Zero'} Rupees${p ? ` and ${words(p)} Paise` : ''} only`
+  return text.replace(/\s+/g, ' ').trim()
+}

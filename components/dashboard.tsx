@@ -1,0 +1,133 @@
+'use client'
+import { ArrowDownRight, ArrowUpRight, Banknote, Plus, Receipt, TrendingUp, Wallet } from 'lucide-react'
+import Link from 'next/link'
+import type { ReactNode } from 'react'
+import { rupees } from '@/lib/pricing'
+import type { OutputOf } from '@/lib/server/actions'
+import { dayLabel } from '@/lib/time'
+import { PAY_LABEL, TYPE_LABEL } from '@/lib/types'
+import { cn } from '@/lib/utils'
+import { Bars, Parts, SERIES } from './charts'
+import { useAction } from './hooks'
+import { StatusBadge } from './orders'
+import { buttonVariants } from './ui/button'
+import { Badge, Card, CardTitle, Empty, Loading, PageHead } from './ui/card'
+
+export function Dashboard({ first, cloud }: { first: OutputOf<'dashboard.get'>; cloud: boolean }) {
+  const d = useAction('dashboard.get', {}, 15_000).data ?? first
+  const recent = useAction('orders.list', {}, 15_000).data
+  const weekday = dayLabel(d.today).slice(0, 3)
+  const hours = d.hours.length ? Array.from({ length: Math.max(...d.hours.map((h) => h.hour)) - Math.min(...d.hours.map((h) => h.hour)) + 1 }, (_, i) => i + Math.min(...d.hours.map((h) => h.hour))) : []
+  const name = (h: number) => `${h % 12 || 12} ${h < 12 ? 'am' : 'pm'}`
+  return (
+    <>
+      <PageHead title="Today" hint={new Date(`${d.today}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}>
+        <Link href="/reports" className={buttonVariants({ variant: 'outline' })}>All reports</Link>
+        {!cloud && <Link href="/pos?new=1" className={buttonVariants()}><Plus /> New order</Link>}
+      </PageHead>
+      <div className="grid gap-3 xl:grid-cols-[1fr_20rem]">
+        <div className="min-w-0 space-y-3">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <Kpi icon={<TrendingUp />} tone="bg-orange-soft text-orange" label="Net sales" value={rupees(d.now.net)} now={d.now.net} before={d.before.net} versus={weekday} />
+            <Kpi icon={<Receipt />} tone="bg-blue-soft text-blue" label="Bills" value={String(d.now.bills)} now={d.now.bills} before={d.before.bills} versus={weekday} />
+            <Kpi icon={<Wallet />} tone="bg-lavender-soft text-[#5b48d0]" label="Average bill" value={rupees(d.now.average)} now={d.now.average} before={d.before.average} versus={weekday} />
+            <Kpi icon={<Banknote />} tone="bg-green-soft text-green" label="Profit, estimated" value={rupees(d.profit.profit)} note={d.profit.food ? 'After ingredients and expenses' : d.now.bills ? 'Without ingredient cost: set recipes in Inventory' : 'After ingredients and expenses'} />
+          </div>
+          <div className="grid gap-3 lg:grid-cols-2">
+            <Card>
+              <CardTitle title="Sales, last 14 days" hint={`${rupees(d.trend.reduce((a, t) => a + t.total, 0))} in total`} />
+              <Bars caption="Sales per day" every={2} bars={d.trend.map((t) => ({ key: String(Number(t.date.slice(8))), label: t.label, value: t.total, detail: `${rupees(t.total)}, ${t.bills} bills` }))} />
+            </Card>
+            <Card>
+              <CardTitle title="Sales by hour" hint="Today" />
+              {hours.length ? (
+                <Bars caption="Sales per hour today" every={hours.length > 8 ? 2 : 1} bars={hours.map((h) => {
+                  const x = d.hours.find((y) => y.hour === h)
+                  return { key: name(h), label: `${name(h)} to ${name((h + 1) % 24)}`, value: x?.total ?? 0, detail: `${rupees(x?.total ?? 0)}, ${x?.bills ?? 0} bills` }
+                })} />
+              ) : <Empty title="No sales yet today">The first bill shows up here.</Empty>}
+            </Card>
+            <Card>
+              <CardTitle title="Payments received" hint="Today, before refunds" />
+              <Parts slices={d.payments.map((p, i) => ({ key: p.method, label: PAY_LABEL[p.method], value: p.amount, color: SERIES[i], note: p.count ? `${p.count}` : '' }))} />
+              {d.now.refunds > 0 && <p className="num mt-3 border-t pt-3 text-sm">Refunded today: <b>{rupees(d.now.refunds)}</b></p>}
+            </Card>
+            <Card>
+              <CardTitle title="Order types" hint="Today, by sales" />
+              <Parts slices={d.types.map((t, i) => ({ key: t.type, label: TYPE_LABEL[t.type], value: t.total, color: SERIES[i], note: t.count ? `${t.count}` : '' }))} />
+            </Card>
+          </div>
+          <Card>
+            <CardTitle title="Latest orders"><Link href="/orders" className="text-sm font-bold underline">See all</Link></CardTitle>
+            {!recent ? <Loading /> : !recent.orders.length ? <Empty title="No orders yet" /> : (
+              <ul className="divide-y">
+                {recent.orders.slice(0, 6).map((o) => (
+                  <li key={o.id}>
+                    <Link href={`/orders?open=${o.id}`} className="-mx-2 flex items-center gap-3 rounded-xl px-2 py-3 hover:bg-muted">
+                      <b className="num w-14">{o.orderNo}</b>
+                      <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">{o.summary}</span>
+                      <span className="hidden text-sm text-muted-foreground sm:block">{TYPE_LABEL[o.type]}</span>
+                      <StatusBadge o={o} />
+                      <b className="num w-20 text-right">{rupees(o.total)}</b>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+        </div>
+        <div className="grid content-start gap-3 md:grid-cols-2 xl:grid-cols-1">
+          <section className="rounded-card bg-gradient-to-br from-[#cfc6ff] via-[#f3d3e6] to-[#ffc3a3] p-5">
+            <p className="font-bold">Cash register</p>
+            {d.shift ? (
+              <>
+                <p className="num mt-3 text-4xl font-extrabold tracking-tight">{rupees(d.shift.summary.expectedCash)}</p>
+                <p className="text-sm">should be in the drawer</p>
+                <p className="mt-3 text-sm">Open since {d.shift.openedWhen}, {d.shift.openedBy}</p>
+              </>
+            ) : <p className="mt-3 text-xl font-bold">Closed</p>}
+            <Link href="/register" className={cn(buttonVariants({ size: 'sm' }), 'mt-4')}>{d.shift || cloud ? 'Go to register' : 'Open or review'}</Link>
+          </section>
+          <Card>
+            <CardTitle title="Top sellers" hint="Today" />
+            {!d.top.length ? <p className="text-sm text-muted-foreground">Nothing sold yet.</p> : (
+              <ol className="space-y-3">
+                {d.top.map((p) => (
+                  <li key={p.name} className="flex items-center gap-3">
+                    {p.image ? <img src={p.image} alt="" className="size-12 object-cover" /> : <span className="size-12 rounded-xl bg-muted" />}
+                    <span className="min-w-0 flex-1"><span className="block truncate font-bold">{p.name}</span><span className="num text-sm text-muted-foreground">{rupees(p.total)}</span></span>
+                    <b className="num">{p.qty} sold</b>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </Card>
+          {d.unpaid.count > 0 && (
+            <Card><CardTitle title="Unpaid orders" hint={`${d.unpaid.count} worth ${rupees(d.unpaid.total)}`} /><Link href="/orders?status=unpaid" className={buttonVariants({ variant: 'outline', size: 'sm' })}>Show them</Link></Card>
+          )}
+          <Card>
+            <CardTitle title="Stock running low"><Link href="/inventory" className="text-sm font-bold underline">Inventory</Link></CardTitle>
+            {!d.lowStock.length ? <p className="text-sm text-muted-foreground">Nothing is below its limit.</p> : (
+              <ul className="space-y-2.5 text-sm">
+                {d.lowStock.slice(0, 8).map((s) => <li key={s.id} className="flex items-center justify-between gap-2"><span className="font-semibold">{s.name}</span><Badge tone={s.total <= 0 ? 'bad' : 'warn'} className="num">{s.total <= 0 ? 'Out of stock' : `${s.total} ${s.unit} left`}</Badge></li>)}
+              </ul>
+            )}
+          </Card>
+        </div>
+      </div>
+    </>
+  )
+}
+
+function Kpi({ icon, tone, label, value, now, before, versus, note }: { icon: ReactNode; tone: string; label: string; value: string; now?: number; before?: number; versus?: string; note?: string }) {
+  const change = before ? Math.round(((now! - before) / before) * 100) : null
+  return (
+    <Card className="p-4">
+      <div className="flex items-center gap-2.5"><span className={cn('grid size-10 shrink-0 place-items-center rounded-full [&_svg]:size-5', tone)}>{icon}</span><span className="text-sm leading-tight font-semibold text-muted-foreground">{label}</span></div>
+      <p className="num mt-3 text-2xl font-extrabold tracking-tight sm:text-3xl">{value}</p>
+      <p className="mt-1 text-xs text-muted-foreground">
+        {change !== null ? <span className={cn('inline-flex items-center gap-0.5 font-bold', change >= 0 ? 'text-green-ink' : 'text-danger')}>{change >= 0 ? <ArrowUpRight className="size-3.5" /> : <ArrowDownRight className="size-3.5" />}{Math.abs(change)}% <span className="font-medium text-muted-foreground">vs last {versus}</span></span> : (note ?? `No sales last ${versus}`)}
+      </p>
+    </Card>
+  )
+}

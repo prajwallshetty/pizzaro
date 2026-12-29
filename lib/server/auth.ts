@@ -1,0 +1,90 @@
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
+import { promisify } from 'node:util'
+import { cookies } from 'next/headers'
+import { AppError } from '../errors'
+import { can, type Perm } from '../perms'
+import type { Role } from '../types'
+import { getDb, type Actor, type DB, type Tx } from './db'
+
+// Everyone signs in with their name and a PIN. A manager's PIN can also approve
+// a single action on a cashier's screen without signing the cashier out.
+
+const COOKIE = 'pos_session'
+const HOURS = 16
+const sha = (t: string) => createHash('sha256').update(t).digest('hex')
+const kdf = promisify(scrypt) as (pin: string, salt: Buffer, len: number) => Promise<Buffer>
+
+/** This copy of the program runs in the cloud and only shows data. */
+export const isCloudView = () => process.env.POS_CLOUD_VIEW === '1'
+
+export async function hashPin(pin: string) {
+  const salt = randomBytes(16)
+  return `${salt.toString('hex')}:${(await kdf(pin, salt, 32)).toString('hex')}`
+}
+export async function pinMatches(stored: string, pin: string) {
+  const [salt, hash] = stored.split(':')
+  return !!hash && timingSafeEqual(await kdf(pin, Buffer.from(salt, 'hex'), 32), Buffer.from(hash, 'hex'))
+}
+
+/** Slows down guessing: five wrong PINs lock that name (or approvals) for a minute, then longer. */
+const tries = new Map<string, { wrong: number; until: number }>()
+async function guarded<T>(key: string, check: () => Promise<T | null>): Promise<T> {
+  const t = tries.get(key) ?? { wrong: 0, until: 0 }
+  if (Date.now() < t.until) throw new AppError(429, 'LOCKED', 'Too many wrong PINs. Wait a minute and try again.')
+  // Counted before the check, so many tries at once do not slip through.
+  t.wrong++
+  if (t.wrong % 5 === 0) t.until = Date.now() + 60_000 * Math.min(60, 2 ** (t.wrong / 5 - 1))
+  tries.set(key, t)
+  const ok = await check()
+  if (ok === null) throw new AppError(401, 'WRONG_PIN', 'Wrong PIN.')
+  tries.delete(key)
+  return ok
+}
+
+export type SessionUser = { id: number; name: string; role: Role }
+
+export async function login(db: DB, userId: number, pin: string, key: string) {
+  const wanted = process.env.POS_CLOUD_KEY
+  if (isCloudView()) {
+    if (!wanted) throw new AppError(403, 'NO_KEY', 'POS_CLOUD_KEY is not set on the cloud server.')
+    await guarded('cloud', async () => (sha(key) === sha(wanted) ? true : null))
+  }
+  const user = await db.user.findFirst({ where: { id: userId, active: true } })
+  if (!user) throw new AppError(404, 'NOT_FOUND', 'This account is not active.')
+  await guarded(`user:${user.id}`, async () => ((await pinMatches(user.pinHash, pin)) ? true : null))
+  await startSession(db, user.id)
+  return user
+}
+
+export async function startSession(db: Tx, userId: number) {
+  const token = randomBytes(32).toString('hex')
+  await db.session.deleteMany({ where: { expiresAt: { lt: new Date() } } })
+  await db.session.create({ data: { id: sha(token), userId, expiresAt: new Date(Date.now() + HOURS * 3_600_000) } })
+  ;(await cookies()).set(COOKIE, token, { httpOnly: true, sameSite: 'strict', path: '/', maxAge: HOURS * 3600, secure: isCloudView() })
+}
+
+export async function logout(db: DB) {
+  const jar = await cookies()
+  const token = jar.get(COOKIE)?.value
+  if (token) await db.session.deleteMany({ where: { id: sha(token) } })
+  jar.delete(COOKIE)
+}
+
+export async function sessionUser(db: DB = getDb()): Promise<SessionUser | null> {
+  const token = (await cookies()).get(COOKIE)?.value
+  if (!token) return null
+  const s = await db.session.findUnique({ where: { id: sha(token) }, include: { user: true } })
+  if (!s || s.expiresAt < new Date() || !s.user.active) return null
+  return { id: s.user.id, name: s.user.name, role: s.user.role }
+}
+
+/** Who allows this: the user, or the manager whose PIN was typed. */
+export async function approver(db: DB, user: SessionUser, perm: Perm, pin: string | undefined): Promise<Actor | null> {
+  if (can(user.role, perm)) return user
+  if (!pin) return null
+  return guarded(`approve:${user.id}`, async () => {
+    const people = (await db.user.findMany({ where: { active: true } })).filter((u) => can(u.role, perm))
+    for (const p of people) if (await pinMatches(p.pinHash, pin)) return { id: p.id, name: p.name }
+    return null
+  })
+}

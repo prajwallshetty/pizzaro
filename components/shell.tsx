@@ -1,0 +1,132 @@
+'use client'
+import {
+  Banknote, ChartColumn, ChefHat, ClipboardList, LayoutGrid, LogOut, Menu as MenuIcon, Package, Pizza, Plus, Printer, Settings, UserCog, Users, UtensilsCrossed, KeyRound, CloudOff,
+} from 'lucide-react'
+import Link from 'next/link'
+import { usePathname } from 'next/navigation'
+import { useEffect, useState, type ReactNode } from 'react'
+import { toast } from 'sonner'
+import { call } from '@/lib/client'
+import { can, type Perm } from '@/lib/perms'
+import { ROLE_LABEL, type Role } from '@/lib/types'
+import { cn } from '@/lib/utils'
+import { useSubmit } from './hooks'
+import { PrintAlerts, PrintStatusProvider, usePrintStatus } from './print-status'
+import { Button } from './ui/button'
+import { Dialog } from './ui/dialog'
+import { Field, Input } from './ui/form'
+
+type User = { name: string; role: Role }
+const NAV: { href: string; label: string; icon: typeof Pizza; perm: Perm }[] = [
+  { href: '/', label: 'Dashboard', icon: LayoutGrid, perm: 'dashboard' },
+  { href: '/pos', label: 'Billing', icon: Pizza, perm: 'pos' },
+  { href: '/orders', label: 'Orders', icon: ClipboardList, perm: 'pos' },
+  { href: '/kitchen', label: 'Kitchen', icon: ChefHat, perm: 'kitchen' },
+  { href: '/register', label: 'Cash register', icon: Banknote, perm: 'register' },
+  { href: '/customers', label: 'Customers', icon: Users, perm: 'customers' },
+  { href: '/menu', label: 'Menu', icon: UtensilsCrossed, perm: 'menu.sellout' },
+  { href: '/inventory', label: 'Inventory', icon: Package, perm: 'inventory' },
+  { href: '/reports', label: 'Reports', icon: ChartColumn, perm: 'reports' },
+  { href: '/staff', label: 'Staff and log', icon: UserCog, perm: 'audit' },
+  { href: '/settings', label: 'Settings', icon: Settings, perm: 'settings' },
+]
+
+export function Shell({ user, shop, cloud, children }: { user: User; shop: string; cloud: boolean; children: ReactNode }) {
+  const path = usePathname()
+  const [open, setOpen] = useState(false)
+  useEffect(() => setOpen(false), [path])
+  // Billing needs the room: the sidebar shrinks to icons there.
+  const slim = path === '/pos'
+  const body = (
+    <div className="flex h-dvh">
+      {open && <button aria-label="Close menu" className="fixed inset-0 z-30 bg-[#0a1a38]/40 lg:hidden" onClick={() => setOpen(false)} />}
+      <aside className={cn('no-print fixed inset-y-0 left-0 z-40 flex w-64 flex-col gap-3 overflow-y-auto bg-background p-4 transition-transform max-lg:rounded-r-3xl lg:static lg:m-3 lg:mr-0 lg:rounded-card', open ? 'max-lg:translate-x-0' : 'max-lg:-translate-x-full max-lg:invisible', slim && 'lg:w-[4.75rem] lg:p-3')}>
+        <Link href="/" className="block" aria-label={`${shop}, home`}>
+          <img src="/brand/logo.png" alt="Pizzaro" width={760} height={319} className={cn('mx-auto w-40', slim && 'lg:hidden')} />
+          {slim && <img src="/brand/mark.png" alt="" className="mx-auto hidden size-12 lg:block" />}
+        </Link>
+        {can(user.role, 'pos') && !cloud && (
+          <Link href="/pos?new=1" title="New order" className="flex h-11 shrink-0 items-center justify-center gap-2 rounded-full border font-bold hover:bg-muted">
+            <Plus className="size-4" /> <span className={cn(slim && 'lg:sr-only')}>New order</span>
+          </Link>
+        )}
+        <nav className="flex flex-1 flex-col gap-1" aria-label="Main">
+          {NAV.filter((n) => can(user.role, n.perm) && !(cloud && ['/pos', '/kitchen', '/settings'].includes(n.href))).map((n) => (
+            <Link
+              key={n.href}
+              href={n.href}
+              title={n.label}
+              aria-current={path === n.href ? 'page' : undefined}
+              className={cn('flex h-11 shrink-0 items-center gap-3 rounded-full px-4 [@media(max-height:820px)]:lg:h-9.5 font-semibold text-muted-foreground hover:bg-muted hover:text-foreground aria-[current]:bg-primary aria-[current]:text-white', slim && 'lg:justify-center lg:px-0')}
+            >
+              <n.icon className="size-5 shrink-0" /> <span className={cn(slim && 'lg:sr-only')}>{n.label}</span>
+            </Link>
+          ))}
+        </nav>
+        <Account user={user} slim={slim} cloud={cloud} />
+      </aside>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="no-print flex items-center gap-3 px-3 pt-3 lg:hidden">
+          <Button variant="outline" size="icon" aria-label="Open menu" onClick={() => setOpen(true)}><MenuIcon /></Button>
+          <img src="/brand/logo.png" alt="Pizzaro" className="h-11" />
+          <span className="flex-1" />
+          {!cloud && <PrinterPill />}
+        </div>
+        <main className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3 lg:p-4">
+          <div className="no-print contents">
+            {cloud ? <p className="mb-3 flex items-center gap-2 rounded-2xl bg-blue-soft px-4 py-2.5 text-sm text-blue"><CloudOff className="size-4" /> Cloud copy, for viewing only. Changes are made at the shop.</p> : <PrintAlerts role={user.role} />}
+          </div>
+          {children}
+        </main>
+      </div>
+    </div>
+  )
+  return cloud ? body : <PrintStatusProvider>{body}</PrintStatusProvider>
+}
+
+export function PrinterPill() {
+  const { report } = usePrintStatus()
+  if (!report) return null
+  const ok = report.serviceUp && report.kitchenReady && !report.attention.length
+  return (
+    <span className="flex h-9 items-center gap-2 rounded-full bg-background px-3.5 text-sm font-semibold">
+      <Printer className="size-4" /> {ok ? 'Printers ready' : 'Check printers'} <span className={cn('size-2 rounded-full', ok ? 'bg-green' : 'bg-danger')} />
+    </span>
+  )
+}
+
+function Account({ user, slim, cloud }: { user: User; slim: boolean; cloud: boolean }) {
+  const [open, setOpen] = useState(false)
+  const [old, setOld] = useState('')
+  const [pin, setPin] = useState('')
+  const { busy, submit } = useSubmit()
+  const out = async () => {
+    await call('auth.logout', {}).catch((e) => toast.error(e.message))
+    location.assign('/login')
+  }
+  return (
+    <div className={cn('flex items-center gap-3 rounded-2xl bg-muted p-2.5', slim && 'lg:flex-col lg:p-1.5')}>
+      <button onClick={() => !cloud && setOpen(true)} title={cloud ? user.name : 'Change my PIN'} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+        <span className="grid size-10 shrink-0 place-items-center rounded-full bg-lavender-soft font-bold text-[#4c3ab8]">{user.name.slice(0, 1).toUpperCase()}</span>
+        <span className={cn('min-w-0', slim && 'lg:sr-only')}>
+          <span className="block truncate font-bold">{user.name}</span>
+          <span className="block text-xs text-muted-foreground">{ROLE_LABEL[user.role]}</span>
+        </span>
+      </button>
+      <button onClick={out} aria-label="Sign out" title="Sign out" className="grid size-10 place-items-center rounded-full hover:bg-border"><LogOut className="size-4" /></button>
+      <Dialog open={open} onClose={() => setOpen(false)} title="Change my PIN" className="sm:max-w-sm">
+        <form
+          className="space-y-4 p-6"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            if (await submit(() => call('auth.changePin', { old, pin }), 'PIN changed')) (setOpen(false), setOld(''), setPin(''))
+          }}
+        >
+          <Field label="Current PIN"><Input type="password" inputMode="numeric" value={old} onChange={(e) => setOld(e.target.value)} autoFocus /></Field>
+          <Field label="New PIN" hint="4 to 8 digits"><Input type="password" inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} /></Field>
+          <Button type="submit" className="w-full" disabled={busy || !old || !pin}><KeyRound /> Change PIN</Button>
+        </form>
+      </Dialog>
+    </div>
+  )
+}

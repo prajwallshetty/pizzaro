@@ -1,7 +1,7 @@
 import type { NextConfig } from 'next'
 
 const config: NextConfig = {
-  serverExternalPackages: ['better-sqlite3'],
+  serverExternalPackages: ['pg', '@prisma/client', '@prisma/adapter-pg'],
   poweredByHeader: false,
   devIndicators: false,
   images: { unoptimized: true },

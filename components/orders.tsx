@@ -1,0 +1,227 @@
+'use client'
+import { FileText, Pencil, Printer, RotateCcw, Search, Undo2, XCircle } from 'lucide-react'
+import Link from 'next/link'
+import { useRouter, useSearchParams } from 'next/navigation'
+import { useEffect, useState } from 'react'
+import { call, newRef } from '@/lib/client'
+import { money, rupees } from '@/lib/pricing'
+import type { OutputOf } from '@/lib/server/actions'
+import type { OrderRow } from '@/lib/server/orders'
+import { ORDER_TYPES, PAY_LABEL, PAY_METHODS, PRINT_LABEL, TYPE_LABEL, type OrderDTO, type OrderType, type PayMethod } from '@/lib/types'
+import { useApproval } from './approval'
+import { useAction, useDebounced, useSubmit } from './hooks'
+import { Stepper } from './pos/customizer'
+import { JobBadge } from './print-status'
+import { Button, buttonVariants } from './ui/button'
+import { Badge, Card, Empty, Loading, PageHead, td, th } from './ui/card'
+import { Dialog } from './ui/dialog'
+import { Field, Input, Segmented, Select, Toggle } from './ui/form'
+
+export function StatusBadge({ o }: { o: Pick<OrderRow, 'status' | 'refunded' | 'total'> }) {
+  if (o.status === 'cancelled') return <Badge tone="bad">Cancelled</Badge>
+  if (o.status === 'held') return <Badge>On hold</Badge>
+  if (o.status === 'open') return <Badge tone="blue">In kitchen</Badge>
+  if (o.refunded) return <Badge tone="warn">{o.refunded === o.total ? 'Refunded' : 'Part refunded'}</Badge>
+  return <Badge tone="good">Paid</Badge>
+}
+
+type Status = '' | 'unpaid' | 'confirmed' | 'cancelled' | 'refunded'
+
+export function Orders({ today, reasons, cloud }: { today: string; reasons: string[]; cloud: boolean }) {
+  const params = useSearchParams()
+  const router = useRouter()
+  const [q, setQ] = useState('')
+  const [status, setStatus] = useState<Status>((params.get('status') as Status) ?? '')
+  const [type, setType] = useState<OrderType | ''>('')
+  const [from, setFrom] = useState(params.get('open') ? '' : today)
+  const [to, setTo] = useState('')
+  const [open, setOpen] = useState<number | null>(Number(params.get('open')) || null)
+  const filter = { q: useDebounced(q.trim()) || undefined, status: status || undefined, type: type || undefined, from: (!q.trim() && status !== 'unpaid' && from) || undefined, to: (!q.trim() && to) || undefined }
+  const { data, error, reload, setData } = useAction('orders.list', filter, 15_000)
+  const { busy, submit } = useSubmit()
+  useEffect(() => {
+    if (params.get('open')) (setOpen(Number(params.get('open'))), router.replace('/orders'))
+  }, [params, router])
+
+  return (
+    <>
+      <PageHead title="Orders" hint="Every order, bill, cancellation and refund" />
+      <Card className="flex min-h-0 flex-col p-0">
+        <div className="flex flex-wrap items-center gap-2 p-4">
+          <div className="relative min-w-56 flex-1">
+            <Search className="absolute top-3.5 left-4 size-4 text-muted-foreground" />
+            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Order, bill number, mobile, name or table" aria-label="Search orders" className="rounded-full pl-11" />
+          </div>
+          <Segmented label="Status" value={status} onChange={setStatus} options={[{ value: '', label: 'All' }, { value: 'unpaid', label: 'Unpaid' }, { value: 'confirmed', label: 'Paid' }, { value: 'cancelled', label: 'Cancelled' }, { value: 'refunded', label: 'Refunded' }]} />
+          <Select aria-label="Order type" value={type} onChange={(e) => setType(e.target.value as OrderType)} className="w-36"><option value="">All types</option>{ORDER_TYPES.map((t) => <option key={t} value={t}>{TYPE_LABEL[t]}</option>)}</Select>
+          <Input type="date" aria-label="From date" className="w-40" value={from} onChange={(e) => setFrom(e.target.value)} />
+          <Input type="date" aria-label="To date" className="w-40" value={to} onChange={(e) => setTo(e.target.value)} />
+        </div>
+        {error ? <Empty title="Could not load orders">{error}</Empty> : !data ? <Loading /> : !data.orders.length ? <Empty title="No orders here">{q ? 'Search looks through all dates. Check the number.' : 'Change the dates or filters to see more.'}</Empty> : (
+          <div className="overflow-x-auto px-2 pb-2">
+            <table className="w-full min-w-[46rem] text-sm">
+              <thead><tr className="border-b">{['Order', 'Bill', 'Time', 'Type', 'Items', 'Paid by', 'Status'].map((h) => <th key={h} className={th}>{h}</th>)}<th className={`${th} text-right`}>Total</th></tr></thead>
+              <tbody>
+                {data.orders.map((o) => (
+                  <tr key={o.id} className="cursor-pointer border-b last:border-0 hover:bg-muted" onClick={() => setOpen(o.id)}>
+                    <td className={td}><button className="num text-base font-extrabold">{o.orderNo}</button></td>
+                    <td className={`${td} num whitespace-nowrap text-muted-foreground`}>{o.invoiceNo ?? ''}</td>
+                    <td className={`${td} num whitespace-nowrap`}>{o.when}</td>
+                    <td className={`${td} whitespace-nowrap`}>{TYPE_LABEL[o.type]}{o.tableName && ` ${o.tableName}`}</td>
+                    <td className={`${td} max-w-64 truncate`} title={o.summary}>{o.customerName && <b>{o.customerName}: </b>}{o.summary}</td>
+                    <td className={`${td} whitespace-nowrap`}>{o.paidBy.map((m) => PAY_LABEL[m]).join(', ')}</td>
+                    <td className={td}><StatusBadge o={o} /></td>
+                    <td className={`${td} num text-right font-bold`}>{rupees(o.total)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {data.more && <div className="p-3 text-center"><Button variant="outline" disabled={busy} onClick={() => submit(async () => {
+              const next = await call('orders.list', { ...filter, before: data.orders.at(-1)!.id })
+              setData({ more: next.more, orders: [...data.orders, ...next.orders] })
+            })}>Load more</Button></div>}
+          </div>
+        )}
+      </Card>
+      {open && <OrderDialog id={open} reasons={reasons} cloud={cloud} onClose={() => (setOpen(null), void reload())} />}
+    </>
+  )
+}
+
+type Detail = OutputOf<'orders.detail'>
+
+export function OrderDialog({ id, reasons, cloud, onClose }: { id: number; reasons: string[]; cloud: boolean; onClose: () => void }) {
+  const { data, error, reload } = useAction('orders.detail', { id }, 3000)
+  const { busy, submit } = useSubmit()
+  const [mode, setMode] = useState<null | 'cancel' | 'refund'>(null)
+  if (!data) return <Dialog open onClose={onClose} title="Order">{error ? <Empty title="Could not open this order">{error}</Empty> : <Loading />}</Dialog>
+  const o = data.order
+  const back = () => (setMode(null), void reload())
+  if (mode === 'cancel') return <CancelDialog o={o} reasons={reasons} onClose={back} />
+  if (mode === 'refund') return <RefundDialog o={o} onClose={back} />
+  const print = (what: Parameters<typeof call<'orders.print'>>[1]) => submit(() => call('orders.print', what), 'Sent to the printer').then(reload)
+  const unpaid = o.status === 'held' || o.status === 'open'
+  return (
+    <Dialog open onClose={onClose} title={`Order ${o.orderNo}${o.tableName ? `, table ${o.tableName}` : ''}`} className="sm:max-w-3xl">
+      <div className="grid gap-6 overflow-y-auto p-6 md:grid-cols-[1.3fr_1fr]">
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2 text-sm"><StatusBadge o={o} /><Badge>{TYPE_LABEL[o.type]}</Badge>{o.invoiceNo && <span className="num font-semibold">{o.invoiceNo}</span>}<span className="text-muted-foreground">{o.confirmedWhen ?? o.createdWhen}, {o.userName}</span></div>
+          {(o.customerName || o.mobile) && <p className="text-sm"><b>{o.customerName}</b> {o.mobile}{o.address && <span className="block text-muted-foreground">{o.address}</span>}</p>}
+          <ul className="divide-y border-y">
+            {o.items.map((i) => (
+              <li key={i.id} className="flex justify-between gap-3 py-2.5 text-sm">
+                <span><b>{i.qty} x {i.name}</b> {i.size}<span className="block text-muted-foreground">{[...(i.config.choices.length ? i.parts.map((p) => p.name) : []), ...i.mods.map((m) => `+ ${m.name}`), i.note].filter(Boolean).join(', ')}</span>{i.refundedQty > 0 && <span className="font-semibold text-warning">{i.refundedQty} refunded</span>}</span>
+                <span className="num font-bold">{money(i.lineTotal)}</span>
+              </li>
+            ))}
+          </ul>
+          <dl className="num space-y-1 text-sm">
+            {([['Subtotal', o.subtotal], [o.discountLabel || 'Discount', -o.billDiscount], ['Loyalty points', -o.pointsDiscount], ['CGST', o.cgst], ['SGST', o.sgst], ['Round off', o.roundOff]] as [string, number][]).filter(([l, v]) => v || l === 'Subtotal').map(([l, v]) => <div key={l} className="flex justify-between"><dt className="text-muted-foreground">{l}</dt><dd>{money(v)}</dd></div>)}
+            <div className="flex justify-between text-lg font-extrabold"><dt>Total</dt><dd>{rupees(o.total)}</dd></div>
+            {o.payments.map((p, i) => <div key={i} className="flex justify-between"><dt className="text-muted-foreground">{PAY_LABEL[p.method]} {p.ref}</dt><dd>{money(p.amount)}</dd></div>)}
+          </dl>
+          {o.note && <p className="rounded-xl bg-muted px-3 py-2 text-sm">Note: {o.note}</p>}
+          {o.cancelledWhen && <p className="rounded-xl bg-danger-soft px-3 py-2 text-sm text-danger">Cancelled {o.cancelledWhen} by {o.cancelledBy}: {o.cancelReason}</p>}
+          {o.refunds.map((r) => (
+            <div key={r.id} className="flex items-center justify-between gap-2 rounded-xl bg-warning-soft px-3 py-2 text-sm text-warning">
+              <span>{rupees(r.amount)} refunded by {PAY_LABEL[r.method]}, {r.when}: {r.reason}</span>
+              {!cloud && <Button size="sm" variant="ghost" aria-label="Print refund slip" onClick={() => print({ kind: 'refund', orderId: o.id, refundId: r.id })}><Printer /></Button>}
+            </div>
+          ))}
+        </div>
+        <div className="space-y-5">
+          {!cloud && (
+            <div className="grid grid-cols-2 gap-2">
+              {unpaid && <Link href={`/pos?order=${o.id}`} className={buttonVariants({ className: 'col-span-2' })}><Pencil /> Open in billing</Link>}
+              <Button variant="outline" disabled={busy} onClick={() => print({ kind: 'receipt', orderId: o.id })}><Printer /> {o.invoiceNo ? 'Bill' : 'Estimate'}</Button>
+              <Button variant="outline" disabled={busy || !data.kots.length || o.status === 'cancelled'} onClick={() => print({ kind: 'kot', orderId: o.id })}><RotateCcw /> KOT</Button>
+              {o.invoiceNo && <Link href={`/invoice/${o.id}`} target="_blank" className={buttonVariants({ variant: 'outline', className: 'col-span-2' })}><FileText /> A4 invoice or PDF</Link>}
+              {o.status === 'confirmed' && o.refunded < o.total && <Button variant="danger-outline" onClick={() => setMode('refund')}><Undo2 /> Refund</Button>}
+              {(unpaid || (o.status === 'confirmed' && o.shiftOpen && !o.refunded)) && <Button variant="danger-outline" onClick={() => setMode('cancel')}><XCircle /> Cancel</Button>}
+            </div>
+          )}
+          <Printing data={data} />
+          <div>
+            <h3 className="mb-2 text-sm font-bold">History</h3>
+            <ul className="space-y-1.5 text-sm">
+              {data.log.map((l) => <li key={l.id}><span className="num text-muted-foreground">{l.when}, {l.user}</span><span className="block">{l.text}</span></li>)}
+              {!data.log.length && <li className="text-muted-foreground">Nothing unusual happened with this order.</li>}
+            </ul>
+          </div>
+        </div>
+      </div>
+    </Dialog>
+  )
+}
+
+const KIND = { new: 'New order', change: 'Changed', cancel: 'Cancelled' }
+function Printing({ data }: { data: Detail }) {
+  return (
+    <div>
+      <h3 className="mb-2 text-sm font-bold">Kitchen and printing</h3>
+      <ul className="space-y-2 text-sm">
+        {data.kots.map((k) => <li key={`k${k.id}`}><b>KOT {k.number}</b>, {KIND[k.kind]}: <span className="text-muted-foreground">{k.lines.map((l) => `${l.qty} x ${l.name}`).join(', ')}</span></li>)}
+        {data.jobs.map((j) => <li key={j.id} className="flex items-center justify-between gap-2"><span>{PRINT_LABEL[j.kind]}{j.isReprint && ' (copy)'}{j.printer && `, ${j.printer}`}</span><JobBadge job={j} /></li>)}
+        {!data.kots.length && !data.jobs.length && <li className="text-muted-foreground">Nothing printed yet.</li>}
+      </ul>
+    </div>
+  )
+}
+
+function CancelDialog({ o, reasons, onClose }: { o: OrderDTO; reasons: string[]; onClose: () => void }) {
+  const [reason, setReason] = useState('')
+  const [made, setMade] = useState(false)
+  const approval = useApproval('bill.cancel')
+  const { busy, submit } = useSubmit()
+  const ask = o.status !== 'held'
+  return (
+    <Dialog open onClose={onClose} title={`Cancel order ${o.orderNo}`}>
+      <form className="space-y-4 overflow-y-auto p-6" onSubmit={async (e) => {
+        e.preventDefault()
+        if (await submit(() => call('orders.cancel', { orderId: o.id, reason, restock: !made, pin: ask ? approval.pin : undefined }), 'Order cancelled')) onClose()
+      }}>
+        {o.status === 'confirmed' && <p className="rounded-2xl bg-warning-soft px-4 py-3 text-sm text-warning">Give the customer {rupees(o.total)} back. The bill stays in the records as cancelled.</p>}
+        <div className="flex flex-wrap gap-2">{reasons.map((r) => <button type="button" key={r} aria-pressed={reason === r} onClick={() => setReason(r)} className="h-10 rounded-full border px-4 text-sm font-semibold aria-pressed:bg-primary aria-pressed:text-white">{r}</button>)}</div>
+        <Field label="Reason"><Input required minLength={3} maxLength={140} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+        {ask && <Toggle label="The food was already made" hint="Its ingredients count as used" checked={made} onChange={setMade} />}
+        {ask && approval.field}
+        <Button type="submit" variant="danger" className="w-full" disabled={busy || reason.trim().length < 3 || (ask && !approval.ready)}>Cancel this order</Button>
+      </form>
+    </Dialog>
+  )
+}
+
+function RefundDialog({ o, onClose }: { o: OrderDTO; onClose: () => void }) {
+  const left = o.items.filter((i) => i.qty > i.refundedQty)
+  const [qty, setQty] = useState<Record<number, number>>({})
+  const [method, setMethod] = useState<PayMethod>(o.payments[0]?.method ?? 'cash')
+  const [reason, setReason] = useState('')
+  const [made, setMade] = useState(true)
+  const [clientRef] = useState(newRef)
+  const approval = useApproval('bill.refund')
+  const { busy, submit } = useSubmit()
+  const share = (i: (typeof left)[number], n: number) => Math.round((i.netTotal * n) / i.qty)
+  const amount = left.reduce((a, i) => a + share(i, i.refundedQty + (qty[i.id] ?? 0)) - share(i, i.refundedQty), 0)
+  return (
+    <Dialog open onClose={onClose} title={`Refund order ${o.orderNo}`}>
+      <form className="space-y-4 overflow-y-auto p-6" onSubmit={async (e) => {
+        e.preventDefault()
+        const items = Object.entries(qty).filter(([, n]) => n).map(([id, n]) => ({ itemId: Number(id), qty: n }))
+        if (await submit(() => call('orders.refund', { clientRef, orderId: o.id, items, method, reason, restock: !made, pin: approval.pin }), `${rupees(amount)} refund saved`)) onClose()
+      }}>
+        <div className="flex items-center justify-between"><p className="text-muted-foreground">How many of each?</p><Button size="sm" variant="outline" onClick={() => setQty(Object.fromEntries(left.map((i) => [i.id, i.qty - i.refundedQty])))}>Everything</Button></div>
+        {left.map((i) => (
+          <div key={i.id} className="flex items-center gap-3">
+            <p className="min-w-0 flex-1"><b>{i.name}</b> <span className="text-sm text-muted-foreground">{i.size} {i.qty - i.refundedQty} left</span></p>
+            <Stepper qty={qty[i.id] ?? 0} onChange={(n) => setQty({ ...qty, [i.id]: Math.max(0, Math.min(i.qty - i.refundedQty, n)) })} />
+          </div>
+        ))}
+        <Segmented label="Paid back by" value={method} onChange={setMethod} options={PAY_METHODS.map((value) => ({ value, label: PAY_LABEL[value] }))} />
+        <Field label="Reason"><Input required minLength={3} maxLength={140} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+        <Toggle label="The food was already made" hint="Its ingredients count as used" checked={made} onChange={setMade} />
+        {approval.field}
+        <Button type="submit" variant="danger" size="lg" className="w-full" disabled={busy || !amount || reason.trim().length < 3 || !approval.ready}>I paid back {rupees(amount)}</Button>
+      </form>
+    </Dialog>
+  )
+}

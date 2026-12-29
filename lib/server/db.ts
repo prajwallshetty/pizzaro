@@ -1,0 +1,44 @@
+import path from 'node:path'
+import { PrismaPg } from '@prisma/adapter-pg'
+import { Prisma, PrismaClient } from '../generated/prisma/client'
+import { withDefaults, type Settings } from '../settings'
+
+export type DB = PrismaClient
+export type Tx = Prisma.TransactionClient
+export { Prisma }
+
+export const dataDir = () => path.resolve(/*turbopackIgnore: true*/ process.env.POS_DATA_DIR || 'data')
+
+export const connect = (url: string): DB => new PrismaClient({ adapter: new PrismaPg({ connectionString: url, max: 10 }) })
+
+const g = globalThis as { __posDb?: DB }
+export function getDb(): DB {
+  if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is not set. Start the program with "npm start".')
+  return (g.__posDb ??= connect(process.env.DATABASE_URL))
+}
+
+export const inTx = <T>(db: DB, fn: (tx: Tx) => Promise<T>): Promise<T> =>
+  db.$transaction(fn, { maxWait: 5000, timeout: 15000 })
+
+export const isUniqueError = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002'
+
+export async function getSettings(db: Tx): Promise<Settings> {
+  return withDefaults((await db.setting.findUnique({ where: { id: 'settings' } }))?.value)
+}
+
+/** Next number in a sequence. The row stays locked until the transaction ends, so there are no gaps or repeats. */
+export async function nextNumber(tx: Tx, id: string): Promise<number> {
+  const [row] = await tx.$queryRaw<{ value: number }[]>`
+    INSERT INTO "Counter" VALUES (${id}, 1)
+    ON CONFLICT (id) DO UPDATE SET value = "Counter".value + 1 RETURNING value`
+  return row.value
+}
+
+/** Who is acting. approvedBy is set when a manager's PIN allowed something the user may not do alone. */
+export type Actor = { id: number | null; name: string }
+
+export async function audit(tx: Tx, who: Actor, action: string, summary: string, extra: { orderId?: number; detail?: unknown } = {}) {
+  await tx.auditLog.create({
+    data: { userId: who.id, userName: who.name, action, summary, orderId: extra.orderId, detail: extra.detail as Prisma.InputJsonValue },
+  })
+}

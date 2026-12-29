@@ -1,19 +1,31 @@
 @import 'tailwindcss';
 
+/* Colours come from the Pizzaro logo (navy ink) and the reference design
+   (lavender, blue and warm orange accents on white cards). */
 @theme {
-  --font-sans: 'Instrument Sans Variable', system-ui, 'Segoe UI', Roboto, sans-serif;
+  --font-sans: 'Urbanist Variable', system-ui, 'Segoe UI', Roboto, sans-serif;
+  --color-page: #eef0f4;
   --color-background: #ffffff;
-  --color-foreground: #18211c;
-  --color-muted: #f5f7f5;
-  --color-muted-foreground: #5d6861;
-  --color-border: #e1e6e2;
-  --color-primary: #0f6b3e;
-  --color-primary-hover: #0b5631;
-  --color-primary-soft: #e7f3ec;
-  --color-danger: #be2a1d;
-  --color-danger-soft: #fdeeec;
+  --color-foreground: #0a1a38;
+  --color-muted: #f4f5f8;
+  --color-muted-foreground: #5a6580;
+  --color-border: #e4e7ee;
+  --color-primary: #0a1a38;
+  --color-primary-hover: #1b2f58;
+  --color-blue: #1f4fd8;
+  --color-blue-soft: #e8eefd;
+  --color-orange: #ec5b2a;
+  --color-orange-soft: #fdeee8;
+  --color-lavender: #8f7ff0;
+  --color-lavender-soft: #efecfd;
+  --color-green: #0f8a46;
+  --color-green-soft: #e4f5eb;
+  --color-green-ink: #0a6a35;
+  --color-danger: #c22a1e;
+  --color-danger-soft: #fdeceb;
   --color-warning: #8a5200;
-  --color-warning-soft: #fff5df;
+  --color-warning-soft: #fff3da;
+  --radius-card: 1.5rem;
 }
 
 @layer base {
@@ -28,9 +40,10 @@
     height: 100%;
   }
   body {
-    background: var(--color-background);
+    background: var(--color-page);
     color: var(--color-foreground);
     font-family: var(--font-sans);
+    font-weight: 500;
     -webkit-tap-highlight-color: transparent;
   }
   button,
@@ -43,7 +56,7 @@
     cursor: not-allowed;
   }
   :focus-visible {
-    outline: 2px solid var(--color-primary);
+    outline: 2px solid var(--color-blue);
     outline-offset: 2px;
   }
 }
@@ -60,4 +73,15 @@
     Menlo,
     monospace;
   white-space: pre;
+}
+.no-bar {
+  scrollbar-width: none;
+}
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #fff;
+  }
 }

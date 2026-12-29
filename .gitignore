@@ -1,6 +1,7 @@
 node_modules/
 .next/
 data/
+lib/generated/
 next-env.d.ts
 *.tsbuildinfo
 *.log

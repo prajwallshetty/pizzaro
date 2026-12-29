@@ -1,0 +1,93 @@
+import path from 'node:path'
+import { migrate } from '../scripts/postgres.mjs'
+import { dailyBackup } from '../lib/server/backup'
+import { dataDir, getDb } from '../lib/server/db'
+import { heartbeat, sweep } from '../lib/server/jobs'
+import { isEmptyCloud, pushChanges, setSync } from '../lib/server/sync'
+import { localDate } from '../lib/time'
+import { printNext } from './worker'
+
+// The local service: a small process, separate from the web app. It takes print
+// jobs from the queue and talks to the printers, so a stuck printer can never
+// slow down billing and no browser is involved. It also makes the daily backup
+// and keeps the cloud copy up to date.
+
+const POLL_MS = 200
+const db = getDb()
+const url = process.env.DATABASE_URL!
+const cloud = process.env.CLOUD_DATABASE_URL
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+let running = true
+
+/** Repeat something until the program stops; problems are logged and never end the loop. */
+async function every(ms: number, name: string, task: () => Promise<unknown>) {
+  let said = ''
+  while (running) {
+    try {
+      await task()
+      said = ''
+    } catch (e) {
+      const m = e instanceof Error ? e.message : String(e)
+      if (m !== said) console.error(`[${name}]`, m)
+      said = m
+    }
+    for (let left = ms; running && left > 0; left -= 500) await wait(Math.min(left, 500))
+  }
+}
+
+// One lane per printer, so one that is offline does not hold up the others.
+const lanes = new Map<number | null, Promise<void>>()
+async function lane(id: number | null) {
+  while (running) {
+    let worked = false
+    try {
+      const printer = id === null ? null : await db.printer.findUnique({ where: { id } })
+      if (id !== null && !printer) break
+      worked = await printNext(db, printer)
+    } catch (e) {
+      console.error('[print]', e)
+      await wait(1000)
+    }
+    if (!worked) await wait(POLL_MS)
+  }
+  lanes.delete(id)
+}
+const openLanes = async () => {
+  for (const id of [null, ...(await db.printer.findMany({ select: { id: true } })).map((p) => p.id)])
+    if (running && !lanes.has(id)) lanes.set(id, lane(id))
+}
+
+let prepared = false
+async function syncCloud() {
+  if (!cloud) return
+  if (!prepared) {
+    migrate(cloud)
+    await setSync(url, true, await isEmptyCloud(cloud))
+    prepared = true
+    console.log('[cloud] connected')
+  }
+  await pushChanges(url, cloud)
+  await heartbeat(db, 'cloud_last_sync')
+}
+if (!cloud) await setSync(url, false)
+
+const loops = [
+  every(2000, 'print', async () => {
+    await heartbeat(db)
+    await sweep(db)
+    await openLanes()
+  }),
+  every(60 * 60 * 1000, 'backup', () => dailyBackup(url, path.join(dataDir(), 'backups'), localDate(Date.now()))),
+  ...(cloud ? [every(15_000, 'cloud', syncCloud)] : []),
+]
+console.log('[print] service started')
+
+// Finish the ticket being printed before stopping.
+async function stop() {
+  if (!running) return
+  running = false
+  await Promise.race([Promise.all([...loops, ...lanes.values()]), wait(20000)])
+  process.exit(0)
+}
+process.on('SIGINT', stop)
+process.on('SIGTERM', stop)

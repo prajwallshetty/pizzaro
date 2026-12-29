@@ -3,9 +3,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { sendToPrinter } from '@/lib/print/transport'
-import { DEFAULT_SETTINGS, printerSchema } from '@/lib/settings'
+import { printerSchema } from '@/lib/settings'
 
-const base = DEFAULT_SETTINGS.printers.kitchen
+const base = {
+  id: null, name: 'Oven', use: 'kitchen', type: 'network', host: '', port: 9100, device: '', systemName: '', columns: 48,
+  checkStatus: true, itemWise: false, isDefault: true, active: true,
+} as const
 const data = Buffer.from([0x1b, 0x40, 0, 255, 10])
 let dir: string
 const PATH = process.env.PATH

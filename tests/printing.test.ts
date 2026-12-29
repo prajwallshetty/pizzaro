@@ -1,122 +1,162 @@
 import net from 'node:net'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { openDb, type DB } from '@/lib/db'
-import { createOrder } from '@/lib/orders'
-import { claimNext, jobsForOrder, printStatus, requestPrint, retryJob, RETRY_DELAYS, STALE_CLAIM_MS, sweep } from '@/lib/print/jobs'
-import { DEFAULT_SETTINGS, saveSettings } from '@/lib/settings'
-import { printNext } from '@/print-service/worker'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { encodeDoc } from '@/lib/print/encode'
+import { docText, receiptDoc } from '@/lib/print/layout'
+import { claimNext, jobsForOrder, printStatus, requestPrint, retryJob, RETRY_DELAYS, STALE_CLAIM_MS, sweep } from '@/lib/server/jobs'
+import { cancelOrder, saveOrder } from '@/lib/server/orders'
+import { getSettings } from '@/lib/server/db'
 import { startFakePrinter, type FakeMode } from '@/scripts/fake-printer-server'
+import { printNext } from '@/service/worker'
+import { draft, newShop, NOON, sell, type Shop } from './helpers'
 
-let db: DB
-let printer: Awaited<ReturnType<typeof startFakePrinter>>
+let shop: Shop
+let oven: Awaited<ReturnType<typeof startFakePrinter>>
 let id: number
-
-function pointAt(port: number) {
-  const s = structuredClone(DEFAULT_SETTINGS)
-  s.printers.kitchen = { ...s.printers.kitchen, type: 'network', host: '127.0.0.1', port }
-  saveSettings(db, s)
-}
-const kot = () => jobsForOrder(db, id).filter((j) => j.kind === 'kot')
-const dueNow = () => db.prepare('UPDATE print_jobs SET next_attempt_at = 0').run()
-
-beforeEach(async () => {
-  db = openDb(':memory:')
-  printer = await startFakePrinter()
-  pointAt(printer.port)
-  id = createOrder(db, {
-    clientRef: 'a'.repeat(32),
-    lines: [{ productId: 1, sizeId: 2, crustId: null, toppingIds: [4], note: 'no onion', qty: 1 }],
-    discount: { type: 'flat', value: 0 }, note: '', payment: { method: 'upi', note: '' }, expectedTotal: 35600,
-  }).order.id
+beforeAll(async () => {
+  shop = await newShop()
 })
-afterEach(() => printer.close())
+afterAll(async () => {
+  await oven.close()
+  await shop.close()
+})
+beforeEach(async () => {
+  await oven?.close()
+  oven = await startFakePrinter()
+  await shop.db.printJob.updateMany({ data: { status: 'printed' } })
+  await point(oven.port)
+  id = (await sell(shop, [shop.line('Margherita', { s: 'M', modIds: [shop.mod('Extra Cheese')], note: 'no onion' })])).id
+})
+
+const point = (port: number) => shop.db.printer.update({ where: { id: shop.oven.id }, data: { type: 'network', host: '127.0.0.1', port } })
+const next = async (p = shop.oven) => printNext(shop.db, await shop.db.printer.findUniqueOrThrow({ where: { id: p.id } }))
+const kot = async () => (await jobsForOrder(shop.db, id)).filter((j) => j.kind === 'kot')
+const dueNow = () => shop.db.printJob.updateMany({ data: { dueAt: new Date(0) } })
+const text = (b: Buffer) => b.toString('latin1')
 
 describe('network printing', () => {
   it.each(['ok', 'silent'] as FakeMode[])('prints one ticket on a printer that is %s', async (mode) => {
-    printer.mode = mode
-    await printNext(db, 'kitchen')
-    expect(await printNext(db, 'kitchen')).toBe(false)
-    expect(kot()).toMatchObject([{ status: 'printed', attempts: 1 }])
-    expect(printer.tickets).toHaveLength(1)
-    const t = printer.tickets[0].toString('latin1')
-    for (const part of ['ORDER 001', '1 x Margherita', 'MEDIUM 10"', '+ Extra Cheese', '>> no onion']) expect(t).toContain(part)
+    oven.mode = mode
+    await next()
+    expect(await next()).toBe(false)
+    expect(await kot()).toMatchObject([{ status: 'printed', attempts: 1 }])
+    expect(oven.tickets).toHaveLength(1)
+    const t = text(oven.tickets[0])
+    for (const part of ['ORDER 0', '1 x Margherita', 'MEDIUM 10"', '+ Extra Cheese', '>> no onion', 'TAKEAWAY']) expect(t).toContain(part)
+    expect(t).not.toMatch(/339|Rs/) // no prices for the kitchen
     expect(t.startsWith('\x1b@')).toBe(true)
     expect(t).toContain('\x1dV') // paper cut
   })
 
   it('sends nothing when paper is out, retries, then prints exactly once', async () => {
-    printer.mode = 'no-paper'
-    await printNext(db, 'kitchen')
-    expect(kot()).toMatchObject([{ status: 'queued', error: 'The printer is out of paper' }])
-    expect(printStatus(db, null).attention).toHaveLength(1)
-    printer.mode = 'ok'
-    dueNow()
-    await printNext(db, 'kitchen')
-    expect(kot()).toMatchObject([{ status: 'printed', isReprint: false, attempts: 2 }])
-    expect(printer.tickets).toHaveLength(1)
+    oven.mode = 'no-paper'
+    await next()
+    expect(await kot()).toMatchObject([{ status: 'queued', error: 'The printer is out of paper' }])
+    expect((await printStatus(shop.db, null)).attention.filter((j) => j.kind === 'kot')).toHaveLength(1)
+    oven.mode = 'ok'
+    await dueNow()
+    await next()
+    expect(await kot()).toMatchObject([{ status: 'printed', isReprint: false, attempts: 2 }])
+    expect(oven.tickets).toHaveLength(1)
   })
 
   it('gives up after its retries, warns, and prints on manual retry', async () => {
-    const port = printer.port
-    await printer.close()
-    for (let i = 0; i <= RETRY_DELAYS.length; i++) (dueNow(), await printNext(db, 'kitchen'))
-    expect(kot()).toMatchObject([{ status: 'failed' }])
-    expect(printStatus(db, null).attention[0].error).toMatch(/refused/)
-    printer = await startFakePrinter({ port })
-    expect(retryJob(db, kot()[0].id)).toBe(true)
-    expect(retryJob(db, kot()[0].id)).toBe(false) // double click
-    await printNext(db, 'kitchen')
-    expect(kot()).toMatchObject([{ status: 'printed', isReprint: false }])
-    expect(printer.tickets).toHaveLength(1)
+    const port = oven.port
+    await oven.close()
+    for (let i = 0; i <= RETRY_DELAYS.length; i++) (await dueNow(), await next())
+    const [job] = await kot()
+    expect(job).toMatchObject({ status: 'failed', error: expect.stringMatching(/refused/) })
+    oven = await startFakePrinter({ port })
+    expect(await retryJob(shop.db, job.id)).toBe(true)
+    expect(await retryJob(shop.db, job.id)).toBe(false) // double click
+    await next()
+    expect(await kot()).toMatchObject([{ status: 'printed', isReprint: false }])
+    expect(oven.tickets).toHaveLength(1)
   })
 
   it.each(['drops', 'paper-runs-out'] as FakeMode[])('never auto-retries when the outcome is unknown (%s)', async (mode) => {
-    printer.mode = mode
-    await printNext(db, 'kitchen')
-    expect(kot()).toMatchObject([{ status: 'uncertain' }])
-    dueNow()
-    expect(await printNext(db, 'kitchen')).toBe(false)
-    // A manual retry is allowed, and the ticket says it may be a duplicate.
-    printer.mode = 'ok'
-    retryJob(db, kot()[0].id)
-    await printNext(db, 'kitchen')
-    expect(printer.tickets.at(-1)!.toString('latin1')).toContain('REPRINT')
+    oven.mode = mode
+    await next()
+    expect(await kot()).toMatchObject([{ status: 'uncertain' }])
+    await dueNow()
+    expect(await next()).toBe(false)
+    oven.mode = 'ok'
+    await retryJob(shop.db, (await kot())[0].id)
+    await next()
+    expect(text(oven.tickets.at(-1)!)).toContain('REPRINT')
   })
 
   it('reports an address where nothing answers', async () => {
     const s = net.createServer().listen(0)
-    const port = (s.address() as net.AddressInfo).port
+    const { port } = s.address() as net.AddressInfo
     await new Promise((r) => s.close(r))
-    pointAt(port)
-    await printNext(db, 'kitchen')
-    expect(kot()[0]).toMatchObject({ status: 'queued', error: expect.stringMatching(/refused/) })
+    await point(port)
+    await next()
+    expect((await kot())[0]).toMatchObject({ status: 'queued', error: expect.stringMatching(/refused/) })
   })
 })
 
 describe('queue', () => {
-  it('hands a job out only once', () => {
-    expect(claimNext(db, 'kitchen')).toBeDefined()
-    expect(claimNext(db, 'kitchen')).toBeUndefined()
+  it('hands a job out only once, even to several workers', async () => {
+    const got = await Promise.all(Array.from({ length: 5 }, () => claimNext(shop.db, shop.oven.id)))
+    expect(got.filter(Boolean)).toHaveLength(1)
   })
-  it('marks a job left by a crash as unknown instead of reprinting it', () => {
-    claimNext(db, 'kitchen')
-    sweep(db)
-    expect(kot()[0].status).toBe('printing')
-    sweep(db, Date.now() + STALE_CLAIM_MS + 1000)
-    expect(kot()[0].status).toBe('uncertain')
+  it('marks a job left by a crash as unknown instead of reprinting it', async () => {
+    await claimNext(shop.db, shop.oven.id)
+    await sweep(shop.db)
+    expect((await kot())[0].status).toBe('printing')
+    await sweep(shop.db, Date.now() + STALE_CLAIM_MS + 1000)
+    expect((await kot())[0].status).toBe('uncertain')
   })
-  it('does not print stale tickets after a long outage', () => {
-    sweep(db, Date.now() + 20 * 60_000)
-    expect(kot()[0].status).toBe('failed')
+  it('does not print stale tickets after a long outage', async () => {
+    await sweep(shop.db, Date.now() + 20 * 60_000)
+    expect((await kot())[0].status).toBe('failed')
   })
   it('makes one marked copy when Reprint is pressed twice', async () => {
-    await printNext(db, 'kitchen')
-    expect(requestPrint(db, id, 'kot')).toBe('queued')
-    expect(requestPrint(db, id, 'kot')).toBe('already_queued')
-    await printNext(db, 'kitchen')
-    await printNext(db, 'kitchen')
-    expect(printer.tickets).toHaveLength(2)
-    expect(printer.tickets[1].toString('latin1')).toContain('REPRINT')
-    expect(kot().map((j) => j.isReprint)).toEqual([false, true])
+    await next()
+    expect(await requestPrint(shop.db, id, { kind: 'kot' })).toBe('queued')
+    expect(await requestPrint(shop.db, id, { kind: 'kot' })).toBe('already_queued')
+    while (await next());
+    expect(oven.tickets).toHaveLength(2)
+    expect(text(oven.tickets[1])).toContain('REPRINT')
+  })
+  it('keeps the tickets of one order in order', async () => {
+    const o = (await saveOrder(shop.db, await draft(shop, [shop.line('Farmhouse', { s: 'S' })], { mode: 'kitchen' }), shop.who, undefined, NOON)).order
+    await next() // the ticket from beforeEach
+    oven.mode = 'no-paper'
+    await next() // fails and waits for its retry
+    const more = await draft(shop, [{ ...o.items[0].config, itemId: o.items[0].id, qty: 3 }], { mode: 'kitchen', clientRef: o.clientRef, version: 1 })
+    await saveOrder(shop.db, more, shop.who, undefined, NOON)
+    oven.mode = 'ok'
+    expect(await next()).toBe(false) // the change must not overtake
+    await dueNow()
+    while (await next());
+    expect(oven.tickets.slice(1).map((t) => /ADD 2 x Farmhouse|1 x Farmhouse/.exec(text(t))![0])).toEqual(['1 x Farmhouse', 'ADD 2 x Farmhouse'])
+  })
+  it('prints a cancel ticket the kitchen cannot miss', async () => {
+    await next()
+    await cancelOrder(shop.db, { orderId: id, reason: 'Customer left', restock: true }, shop.who, 'Boss', true, NOON)
+    await next()
+    for (const part of ['CANCELLED', 'DO NOT PREPARE', '1 x Margherita', 'Customer left']) expect(text(oven.tickets[1])).toContain(part)
+  })
+  it('prints one ticket per item on an item-wise printer', async () => {
+    await next()
+    await shop.db.printer.update({ where: { id: shop.oven.id }, data: { itemWise: true } })
+    await sell(shop, [shop.line('Farmhouse', { s: 'S' }), shop.line('French Fries'), shop.line('Cola')])
+    while (await next());
+    await shop.db.printer.update({ where: { id: shop.oven.id }, data: { itemWise: false } })
+    expect(oven.tickets).toHaveLength(3)
+  })
+})
+
+describe('receipt', () => {
+  it.each([32, 42, 48])('fits %i columns in every template, with the logo on top', async (columns) => {
+    const s = await getSettings(shop.db)
+    const o = await sell(shop, [shop.line('Mushroom Truffle', { s: 'L', halfId: shop.id('Chicken Supreme'), modIds: [shop.mod('Cheese Burst')], qty: 12 })])
+    for (const template of ['standard', 'compact', 'detailed'] as const) {
+      const doc = receiptDoc(o, { ...s, receipt: { ...s.receipt, template } }, columns)
+      expect(Math.max(...docText(doc, columns).split('\n').map((l) => l.length))).toBeLessThanOrEqual(columns)
+      expect(docText(doc, columns)).toContain('TOTAL')
+      expect(encodeDoc(doc, columns).includes(Buffer.from([0x1d, 0x76, 0x30, 0, 48, 0]))).toBe(template !== 'compact')
+    }
   })
 })

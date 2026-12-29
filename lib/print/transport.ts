@@ -4,8 +4,16 @@ import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { dataDir } from '../db'
-import type { PrinterConfig } from '../settings'
+import { dataDir } from '../server/db'
+
+export type PrinterConfig = {
+  type: string // network | system | usb | file
+  host: string
+  port: number
+  device: string
+  systemName: string
+  checkStatus: boolean
+}
 
 const run = promisify(execFile)
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -26,8 +34,6 @@ export class PrintError extends Error {
 /** Resolves only when the ticket was handed to the printer; otherwise throws PrintError. */
 export function sendToPrinter(p: PrinterConfig, data: Buffer, meta: { name: string; text: string }): Promise<void> {
   switch (p.type) {
-    case 'none':
-      return Promise.reject(new PrintError('No printer is set up. Choose one in Settings > Printers.'))
     case 'network':
       return sendNetwork(p, data)
     case 'usb':
@@ -38,10 +44,12 @@ export function sendToPrinter(p: PrinterConfig, data: Buffer, meta: { name: stri
         : sendCups(p.systemName, data, meta.name)
     case 'file':
       return saveToFile(data, meta)
+    default:
+      return Promise.reject(new PrintError('This printer has no connection set up'))
   }
 }
 
-/** Two roles pointing at one physical printer must take turns. */
+/** Two entries for one physical printer must take turns. */
 export function targetKey(p: PrinterConfig): string {
   return p.type === 'network' ? `${p.host}:${p.port}` : p.type === 'usb' ? p.device : `${p.type}:${p.systemName}`
 }

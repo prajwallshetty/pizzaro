@@ -1,145 +1,199 @@
-import { beforeEach, describe, expect, it } from 'vitest'
-import { openDb, type DB } from '@/lib/db'
-import { cancelOrder, createOrder, listOrders } from '@/lib/orders'
-import { getMenu, saveMenuRow } from '@/lib/menu'
-import { claimNext, jobsForOrder, markPrinted } from '@/lib/print/jobs'
-import { docText, kotDoc, receiptDoc } from '@/lib/print/layout'
-import { closeDay, dayReport, lastClosing } from '@/lib/reports'
-import { DEFAULT_SETTINGS, saveSettings, type Settings } from '@/lib/settings'
-import { businessDate, financialYear } from '@/lib/time'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { cancelOrder, getOrder, refundOrder, saveOrder, splitOrder } from '@/lib/server/orders'
+import { closeShift, openShift } from '@/lib/server/register'
+import type { KotLine } from '@/lib/types'
+import { draft, newShop, NOON, ref, sell, type Shop } from './helpers'
 
-let db: DB
-let n = 0
-const NOW = Date.parse('2026-12-29T10:00:00Z')
-const cart = (over: Record<string, unknown> = {}) => ({
-  clientRef: (++n).toString(16).padStart(32, '0'),
-  lines: [{ productId: 1, sizeId: 2, crustId: null, toppingIds: [], note: '', qty: 1 }],
-  discount: { type: 'flat', value: 0 },
-  note: '',
-  payment: { method: 'cash', note: '' },
-  expectedTotal: 29300,
-  ...over,
+let shop: Shop
+beforeAll(async () => {
+  shop = await newShop((s) => {
+    s.loyalty = { enabled: true, earnPer100: 5, pointValue: 25, minRedeem: 10 }
+  })
 })
-beforeEach(() => {
-  db = openDb(':memory:')
-  const s: Settings = structuredClone(DEFAULT_SETTINGS)
-  s.printers.kitchen.type = s.printers.customer.type = 'file'
-  saveSettings(db, s)
-})
+afterAll(() => shop.close())
+
+const kots = async (orderId: number) =>
+  (await shop.db.kot.findMany({ where: { orderId }, orderBy: { id: 'asc' } })).map((k) => ({ kind: k.kind, lines: (k.lines as KotLine[]).map((l) => `${l.qty} ${l.name}`) }))
+const save = (o: Parameters<typeof saveOrder>[1], allow = true) => saveOrder(shop.db, o, shop.who, { discount: allow }, NOON)
 
 describe('billing', () => {
-  it('gives consecutive order and invoice numbers and queues both prints', () => {
-    const a = createOrder(db, cart(), NOW).order
-    const b = createOrder(db, cart(), NOW).order
-    expect([a.orderNo, b.orderNo]).toEqual(['001', '002'])
-    expect([a.invoiceNo, b.invoiceNo]).toEqual(['PZ/26-27/000001', 'PZ/26-27/000002'])
-    expect(jobsForOrder(db, a.id).map((j) => [j.kind, j.status])).toEqual([['kot', 'queued'], ['receipt', 'queued']])
+  it('saves bill, payment, invoice number, KOT and print jobs together', async () => {
+    const o = await sell(shop, [shop.line('Margherita', { s: 'M', modIds: [shop.mod('Extra Cheese')], qty: 2 }), shop.line('Cola')])
+    // (279 + 60) x 2 + 60 = 738; GST 5% = 36.90; 774.90 -> 775
+    expect(o).toMatchObject({ status: 'confirmed', subtotal: 738_00, cgst: 18_45, sgst: 18_45, roundOff: 10, total: 775_00, invoiceNo: 'PZ/26-27/000001', orderNo: '001' })
+    expect(o.payments).toEqual([{ method: 'cash', amount: 775_00, ref: '' }])
+    const jobs = await shop.db.printJob.findMany({ where: { orderId: o.id }, include: { printer: true }, orderBy: { id: 'asc' } })
+    expect(jobs.map((j) => [j.kind, j.printer?.name])).toEqual([['kot', 'Oven'], ['kot', 'Bar'], ['receipt', 'Till']])
   })
-  it('restarts order numbers daily while invoice numbers continue', () => {
-    createOrder(db, cart(), NOW)
-    const b = createOrder(db, cart(), NOW + 86400000).order
-    expect([b.orderNo, b.invoiceNo]).toEqual(['001', 'PZ/26-27/000002'])
+
+  it('charges the dearer half of a half-and-half pizza', async () => {
+    const o = await sell(shop, [shop.line('Margherita', { s: 'L', halfId: shop.id('Chicken Pepperoni') })])
+    expect(o.items[0]).toMatchObject({ name: 'Half Margherita / Half Chicken Pepperoni', unitPrice: 729_00 })
+    expect(o.items[0].parts.map((p) => p.share)).toEqual([0.5, 0.5])
   })
-  it('does not bill or print twice when the same request is repeated', () => {
-    const c = cart()
-    const first = createOrder(db, c, NOW)
-    const again = createOrder(db, c, NOW + 500)
-    expect(again).toMatchObject({ duplicate: true, order: { id: first.order.id } })
-    expect(jobsForOrder(db, first.order.id)).toHaveLength(2)
-    expect(listOrders(db, {}).orders).toHaveLength(1)
+
+  it('prices a combo with its extras and sends each part to its own kitchen', async () => {
+    const combo = shop.menu.products.find((p) => p.isCombo)!
+    const choices = combo.slots.map((s) => s.options[1].id)
+    const o = await sell(shop, [shop.line(combo.name, { choices })])
+    expect(o.items[0].unitPrice).toBe(459_00) // 399 + 60 for Farmhouse
+    const jobs = await shop.db.printJob.findMany({ where: { orderId: o.id, kind: 'kot' }, orderBy: { id: 'asc' } })
+    expect(jobs.map((j) => (j.payload as { lines: KotLine[] }).lines[0].parts)).toEqual([['Farmhouse (Medium 10")', 'French Fries'], ['Lemon Soda']])
   })
-  it('refuses a changed cart that was already billed', () => {
-    const c = cart()
-    createOrder(db, c, NOW)
-    expect(() => createOrder(db, { ...c, note: 'changed' }, NOW)).toThrow(/already billed as order 001/)
+
+  it('records several payment methods, and refuses ones that do not add up', async () => {
+    const lines = [shop.line('Farmhouse', { s: 'S' })] // 199 + 5% = 208.95 -> 209
+    const o = await sell(shop, lines, { payments: [{ method: 'cash', amount: 100_00, ref: '' }, { method: 'upi', amount: 109_00, ref: 'a1' }] })
+    expect(o.payments.map((p) => p.method)).toEqual(['cash', 'upi'])
+    await expect(sell(shop, lines, { payments: [{ method: 'cash', amount: 100_00, ref: '' }] })).rejects.toThrow('do not add up')
   })
-  it('refuses a total that does not match current prices, and uses no number for it', () => {
-    expect(() => createOrder(db, cart({ expectedTotal: 100 }), NOW)).toThrow(/Prices changed/)
-    expect(createOrder(db, cart(), NOW).order.orderNo).toBe('001')
+
+  it('never bills one cart twice, even when sent ten times at once', async () => {
+    const o = await draft(shop, [shop.line('Brownie')])
+    const all = await Promise.all(Array.from({ length: 10 }, () => save(o)))
+    expect(new Set(all.map((r) => r.order.id)).size).toBe(1)
+    expect(all.filter((r) => !r.duplicate)).toHaveLength(1)
+    expect(await shop.db.kot.count({ where: { orderId: all[0].order.id } })).toBe(1)
+    await expect(save({ ...o, note: 'x' })).rejects.toMatchObject({ code: 'ALREADY_BILLED' })
   })
-  it('refuses items taken off the menu', () => {
-    const p = getMenu(db).products[0]
-    saveMenuRow(db, 'products', { ...p, active: false })
-    expect(() => createOrder(db, cart(), NOW)).toThrow(/no longer on the menu/)
+
+  it('gives different numbers to bills made at the same moment', async () => {
+    const all = await Promise.all(Array.from({ length: 12 }, () => sell(shop, [shop.line('Cola')])))
+    expect(new Set(all.map((o) => o.invoiceNo)).size).toBe(12)
+    expect(new Set(all.map((o) => o.orderNo)).size).toBe(12)
   })
-  it('prices crust and toppings by size', () => {
-    const lines = [{ productId: 1, sizeId: 2, crustId: 2, toppingIds: [4, 7], note: 'well done', qty: 2 }]
-    // (279 + 90 + 60 + 45) * 2 = 948, + 5% = 995.40
-    const o = createOrder(db, cart({ lines, expectedTotal: 99500 }), NOW).order
-    expect(o).toMatchObject({ subtotal: 94800, roundOff: -40 })
+
+  it('refuses a stale price, a sold-out item and an unfinished combo', async () => {
+    await expect(sell(shop, [shop.line('Cola')], { expectedTotal: 1 })).rejects.toMatchObject({ code: 'MENU_CHANGED' })
+    await shop.db.product.update({ where: { id: shop.id('Brownie') }, data: { available: false } })
+    await expect(sell(shop, [shop.line('Brownie')])).rejects.toMatchObject({ code: 'SOLD_OUT' })
+    await shop.db.product.update({ where: { id: shop.id('Brownie') }, data: { available: true } })
+    await expect(save({ ...(await draft(shop, [shop.line('Cola')])), lines: [shop.line('Meal for One')] })).rejects.toThrow('choose every part')
   })
-  it('cannot be deleted or altered in the database', () => {
-    const { order } = createOrder(db, cart(), NOW)
-    expect(() => db.prepare('DELETE FROM order_items').run()).toThrow(/cannot be deleted/)
-    expect(() => db.prepare('UPDATE orders SET total = 1 WHERE id = ?').run(order.id)).toThrow(/cannot be changed/)
+
+  it('applies offers by their rules', async () => {
+    const offer = await shop.db.offer.create({ data: { name: 'Pizza Wednesday', isPercent: true, value: 2000, minBill: 500_00, maxDiscount: 100_00, days: [3] } })
+    const discount = { kind: 'offer' as const, value: 0, offerId: offer.id }
+    const o = await sell(shop, [shop.line('Margherita', { s: 'L', qty: 2 })], { discount }) // 858, 20% = 171.60, limit 100
+    expect(o).toMatchObject({ billDiscount: 100_00, discountLabel: 'Pizza Wednesday' })
+    await expect(save({ ...(await draft(shop, [shop.line('Cola')])), discount })).rejects.toThrow('Needs a bill of ₹500')
+    await expect(sell(shop, [shop.line('Margherita', { s: 'L', qty: 2 })], { discount, expectedTotal: 1 }, NOON + 86_400_000)).rejects.toThrow('Not valid today')
+  })
+
+  it('needs approval for a large manual discount', async () => {
+    const o = await draft(shop, [shop.line('Cola')], { discount: { kind: 'percent', value: 2000, offerId: null } })
+    await expect(save(o, false)).rejects.toMatchObject({ code: 'APPROVAL_NEEDED' })
+    expect((await save(o, true)).order.billDiscount).toBe(12_00)
+  })
+
+  it('protects confirmed bills in the database itself', async () => {
+    const o = await sell(shop, [shop.line('Cola')])
+    await expect(shop.db.order.update({ where: { id: o.id }, data: { total: 1 } })).rejects.toThrow('cannot be changed')
+    await expect(shop.db.orderItem.updateMany({ where: { orderId: o.id }, data: { qty: 9 } })).rejects.toThrow('cannot be changed')
+    await expect(shop.db.payment.deleteMany({ where: { orderId: o.id } })).rejects.toThrow('cannot be changed')
   })
 })
 
-describe('cancelling', () => {
-  it('stops a KOT that has not printed', () => {
-    const { order } = createOrder(db, cart(), NOW)
-    cancelOrder(db, order.id, 'mistake', NOW)
-    expect(jobsForOrder(db, order.id).map((j) => j.status)).toEqual(['cancelled', 'cancelled'])
-    expect(claimNext(db, 'kitchen', NOW + 1000)).toBeUndefined()
+describe('hold, kitchen and split', () => {
+  it('tells the kitchen nothing on hold, then only the differences', async () => {
+    const a = await draft(shop, [shop.line('Margherita', { s: 'M', qty: 2 }), shop.line('Cola')], { mode: 'hold', type: 'dine_in', tableName: 'T1' })
+    let o = (await save(a)).order
+    expect(o).toMatchObject({ status: 'held', invoiceNo: null })
+    expect(await kots(o.id)).toEqual([])
+
+    const again = (lines: typeof o.items, x: object) => draft(shop, lines.map((i) => ({ ...i.config, itemId: i.id, qty: i.qty })), { clientRef: o.clientRef, version: o.version, type: 'dine_in', tableName: 'T1', ...x })
+    o = (await save(await again(o.items, { mode: 'kitchen' }))).order
+    expect(o.status).toBe('open')
+    expect(await kots(o.id)).toEqual([{ kind: 'new', lines: ['2 Margherita', '1 Cola'] }])
+
+    // One pizza less, no cola, a brownie more.
+    const next = await again([{ ...o.items[0], qty: 1 }], { mode: 'kitchen' })
+    next.lines.push(shop.line('Brownie'))
+    next.expectedTotal = (await draft(shop, next.lines)).expectedTotal
+    o = (await save(next)).order
+    expect((await kots(o.id))[1]).toEqual({ kind: 'change', lines: ['-1 Cola', '-1 Margherita', '1 Brownie'] })
+
+    // Billing without changes prints no new ticket.
+    o = (await save(await again(o.items, { mode: 'bill' }))).order
+    expect(o.status).toBe('confirmed')
+    expect(await kots(o.id)).toHaveLength(2)
   })
-  it('tells the kitchen when the KOT was already printed, once', () => {
-    const { order } = createOrder(db, cart(), NOW)
-    markPrinted(db, claimNext(db, 'kitchen', NOW)!.id)
-    cancelOrder(db, order.id, 'mistake', NOW)
-    expect(claimNext(db, 'kitchen', NOW)?.kind).toBe('cancel_kot')
-    expect(() => cancelOrder(db, order.id, 'again', NOW)).toThrow(/already cancelled/)
+
+  it('stops two screens from overwriting each other', async () => {
+    const a = await draft(shop, [shop.line('Cola')], { mode: 'hold' })
+    await save(a)
+    await save({ ...a, version: 1, note: 'first' })
+    await expect(save({ ...a, version: 1, note: 'second' })).rejects.toMatchObject({ code: 'CHANGED_ELSEWHERE' })
+  })
+
+  it('splits an order into two bills without telling the kitchen twice', async () => {
+    const o = (await save(await draft(shop, [shop.line('Farmhouse', { s: 'M', qty: 3 }), shop.line('Cola', { qty: 2 })], { mode: 'kitchen' }))).order
+    const x = { orderId: o.id, version: o.version, clientRef: ref(), items: [{ itemId: o.items[0].id, qty: 1 }, { itemId: o.items[1].id, qty: 2 }] }
+    const { first, second } = await splitOrder(shop.db, x, shop.who, NOON)
+    expect(first.items.map((i) => [i.name, i.qty, i.sentQty])).toEqual([['Farmhouse', 2, 2]])
+    expect(second.items.map((i) => [i.name, i.qty, i.sentQty])).toEqual([['Farmhouse', 1, 1], ['Cola', 2, 2]])
+    expect(first.subtotal + second.subtotal).toBe(o.subtotal)
+    expect((await splitOrder(shop.db, x, shop.who, NOON)).second.id).toBe(second.id)
+    const paid = (await save(await draft(shop, second.items.map((i) => ({ ...i.config, itemId: i.id, qty: i.qty })), { clientRef: second.clientRef, version: second.version }))).order
+    expect(paid.status).toBe('confirmed')
+    expect(await kots(second.id)).toEqual([])
   })
 })
 
-describe('reports', () => {
-  it('adds up payments and leaves cancelled bills out', () => {
-    createOrder(db, cart(), NOW)
-    createOrder(db, cart({ payment: { method: 'upi', note: '' } }), NOW)
-    const c = createOrder(db, cart(), NOW).order
-    cancelOrder(db, c.id, 'mistake', NOW)
-    const r = dayReport(db, '2026-12-29')
-    expect(r).toMatchObject({ bills: 2, total: 58600, itemsSold: 2 })
-    expect(r.payments.map((p) => p.total)).toEqual([29300, 29300, 0, 0])
-    expect(r.taxGroups).toEqual([{ bps: 500, taxable: 55800, cgst: 1396, sgst: 1396 }])
-    expect(r.cancelled).toHaveLength(1)
-    closeDay(db, '2026-12-29', 29000, '', NOW)
-    createOrder(db, cart(), NOW)
-    expect(lastClosing(db, '2026-12-29')).toMatchObject({ countedCash: 29000, report: { bills: 2 } })
+describe('cancel and refund', () => {
+  it('sends cancel tickets only to kitchens that got the order', async () => {
+    const o = await sell(shop, [shop.line('Farmhouse', { s: 'S' }), shop.line('Cola')])
+    await shop.db.printJob.updateMany({ where: { orderId: o.id, printerId: shop.oven.id }, data: { status: 'printed' } })
+    const c = await cancelOrder(shop.db, { orderId: o.id, reason: 'Wrong item entered', restock: true }, shop.who, 'Boss', true, NOON)
+    expect(c).toMatchObject({ status: 'cancelled', cancelledBy: 'Boss' })
+    expect((await kots(o.id))[1]).toEqual({ kind: 'cancel', lines: ['-1 Farmhouse'] })
+    const bar = await shop.db.printJob.findMany({ where: { orderId: o.id, printerId: shop.bar.id } })
+    expect(bar.map((j) => j.status)).toEqual(['cancelled'])
   })
-  it('searches by order number, invoice number and date', () => {
-    createOrder(db, cart(), NOW)
-    createOrder(db, cart(), NOW + 86400000)
-    expect(listOrders(db, { q: '1' }).orders).toHaveLength(2)
-    expect(listOrders(db, { q: '26-27/000002' }).orders).toHaveLength(1)
-    expect(listOrders(db, { q: '%' }).orders).toHaveLength(0)
-    expect(listOrders(db, { from: '2026-12-30', to: '2026-12-30' }).orders).toHaveLength(1)
+
+  it('needs a manager once the kitchen knows', async () => {
+    const o = (await save(await draft(shop, [shop.line('Cola')], { mode: 'kitchen' }))).order
+    await expect(cancelOrder(shop.db, { orderId: o.id, reason: 'none', restock: false }, shop.who, 'Asha', false, NOON)).rejects.toMatchObject({ code: 'APPROVAL_NEEDED' })
   })
-  it('knows business days and financial years', () => {
-    expect(businessDate(Date.parse('2026-12-29T20:00:00Z'), 4)).toBe('2026-12-29') // 01:30 IST next day
-    expect(businessDate(Date.parse('2026-12-29T20:00:00Z'), 0)).toBe('2026-12-30')
-    expect(financialYear('2027-03-31')).toBe('26-27')
-    expect(financialYear('2027-04-01')).toBe('27-28')
+
+  it('refunds item by item to exactly the bill total, tax included', async () => {
+    const o = await sell(shop, [shop.line('Margherita', { s: 'S', qty: 3 }), shop.line('Cola')], { discount: { kind: 'flat', value: 77_77, offerId: null } })
+    const back = (items: { itemId: number; qty: number }[]) =>
+      refundOrder(shop.db, { clientRef: ref(), orderId: o.id, items, method: 'cash', reason: 'cold', restock: false }, shop.who, 'Boss', NOON)
+    const [pizza, cola] = o.items
+    await back([{ itemId: pizza.id, qty: 1 }])
+    await back([{ itemId: pizza.id, qty: 1 }, { itemId: cola.id, qty: 1 }])
+    await expect(back([{ itemId: cola.id, qty: 1 }])).rejects.toMatchObject({ code: 'REFUND_QTY' })
+    const done = await back([{ itemId: pizza.id, qty: 1 }])
+    expect(done.refunded).toBe(o.total)
+    for (const k of ['cgst', 'sgst'] as const) expect(done.refunds.reduce((a, r) => a + r[k], 0)).toBe(o[k])
+    expect(done.refunds.every((r) => r.taxable + r.cgst + r.sgst === r.amount)).toBe(true)
+  })
+
+  it('refunds once when the button is pressed twice', async () => {
+    const o = await sell(shop, [shop.line('Cola', { qty: 2 })])
+    const r = { clientRef: ref(), orderId: o.id, items: [{ itemId: o.items[0].id, qty: 1 }], method: 'upi', reason: 'spilled', restock: false }
+    await Promise.all([refundOrder(shop.db, r, shop.who, 'Boss', NOON), refundOrder(shop.db, r, shop.who, 'Boss', NOON)])
+    expect((await getOrder(shop.db, o.id)).refunds).toHaveLength(1)
+  })
+
+  it('refuses to cancel a bill from a closed shift', async () => {
+    const o = await sell(shop, [shop.line('Cola')])
+    await closeShift(shop.db, 0, '', shop.who)
+    await expect(sell(shop, [shop.line('Cola')])).rejects.toMatchObject({ code: 'NO_SHIFT' })
+    await openShift(shop.db, 5000_00, shop.who, NOON)
+    await expect(cancelOrder(shop.db, { orderId: o.id, reason: 'late', restock: true }, shop.who, 'Boss', true, NOON)).rejects.toMatchObject({ code: 'USE_REFUND' })
   })
 })
 
-describe('layouts', () => {
-  const lines = [
-    { productId: 9, sizeId: 3, crustId: 2, toppingIds: [4, 5, 13], note: 'less spicy, cut into 12 slices please, extra crispy', qty: 12 },
-  ]
-  it.each([32, 42, 48] as const)('fits every row within %i columns', (columns) => {
-    const s = structuredClone(DEFAULT_SETTINGS)
-    s.shop = { name: 'The Very Long Named Wood Fired Pizza Company', address: '12 MG Road, Indiranagar, Bengaluru 560038', phone: '98', gstin: '29ABCDE1234F1Z5', fssai: '' }
-    s.printers.kitchen.columns = s.printers.customer.columns = columns
-    saveSettings(db, s)
-    const o = createOrder(db, cart({ lines, discount: { type: 'percent', value: 500 }, note: 'Birthday', expectedTotal: 1363400 }), NOW).order
-    for (const doc of [receiptDoc(o, s, { reprint: true }), kotDoc(o, s, { reprint: true, cancelled: true })])
-      for (const r of doc) expect(r.text.length).toBeLessThanOrEqual(r.wide ? columns / 2 : columns)
-  })
-  it('keeps prices off the KOT unless enabled', () => {
-    const o = createOrder(db, cart(), NOW).order
-    const s = structuredClone(DEFAULT_SETTINGS)
-    expect(docText(kotDoc(o, s), 48)).not.toMatch(/279|293/)
-    s.kot.showPrices = true
-    expect(docText(kotDoc(o, s), 48)).toMatch(/279\.00/)
-  })
+it('earns, spends and takes back loyalty points', async () => {
+  const c = await shop.db.customer.create({ data: { name: 'Ravi', mobile: '9876543210' } })
+  const points = async () => (await shop.db.customer.findUniqueOrThrow({ where: { id: c.id } })).points
+  const a = await sell(shop, [shop.line('Farmhouse', { s: 'L' })], { customerId: c.id }) // 569 + 5% -> 597
+  expect([a.total, a.pointsEarned, await points()]).toEqual([597_00, 29, 29])
+  const b = await sell(shop, [shop.line('Cola')], { customerId: c.id, points: 20 }) // 60 - 5 = 55 + 5% -> 58, earns 2
+  expect([b.pointsDiscount, b.total, await points()]).toEqual([5_00, 58_00, 11])
+  await cancelOrder(shop.db, { orderId: b.id, reason: 'mistake', restock: true }, shop.who, 'Boss', true, NOON)
+  expect(await points()).toBe(29)
+  await expect(sell(shop, [shop.line('Cola')], { customerId: c.id, points: 500, expectedTotal: 1 })).rejects.toThrow('only 29 points')
 })
