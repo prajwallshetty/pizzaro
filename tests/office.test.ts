@@ -2,9 +2,11 @@ import { afterAll, beforeAll, expect, it } from 'vitest'
 import writeExcel from 'write-excel-file/node'
 import readExcel from 'read-excel-file/node'
 import { actions } from '@/lib/server/actions'
+import { can, permsOf } from '@/lib/perms'
 import type { Role } from '@/lib/types'
+import { closeDays } from '@/lib/server/day'
 import { hashPin, pinMatches } from '@/lib/server/auth'
-import { inTx } from '@/lib/server/db'
+import { getSettings, inTx } from '@/lib/server/db'
 import { importMenu, menuToExcel, reportToExcel } from '@/lib/server/excel'
 import { getMenu } from '@/lib/server/menu'
 import { cancelOrder, refundOrder } from '@/lib/server/orders'
@@ -15,8 +17,8 @@ import { newShop, NOON, ref, sell, type Shop } from './helpers'
 
 let shop: Shop
 const day = { from: '2026-12-30', to: '2026-12-30' }
-const as = (role: Role) => ({ id: shop.who.id, name: 'Asha', role })
-const act = <K extends keyof typeof actions>(name: K, input: unknown, role: Role = 'admin') => {
+const as = (role: Role) => ({ id: shop.who.id, name: 'Asha', role, perms: permsOf(role, {}) })
+const act = <K extends keyof typeof actions>(name: K, input: unknown, role: Role = 'super_admin') => {
   const a = actions[name] as { schema: { parse: (x: unknown) => unknown }; run: (c: unknown) => Promise<any> }
   return a.run({ db: shop.db, input: a.schema.parse(input), user: as(role), now: NOON })
 }
@@ -43,6 +45,9 @@ const totals = async (id: string) => (await runReport(shop.db, id, day)).totals!
 
 it('agrees with itself across reports', async () => {
   expect(await totals('daily')).toMatchObject({ bills: 2, gross: 858_00, discount: 30_00, taxable: 828_00, total: 870_00, refunds: 293_00, net: 577_00 })
+  expect(await totals('weekly')).toMatchObject({ total: 870_00 })
+  expect(await totals('slow')).toMatchObject({ qty: 7, net: 870_00 })
+  expect(await totals('expenses-daily')).toMatchObject({ total: 50_00, 'c:Gas': 50_00 })
   expect(await totals('monthly')).toMatchObject({ total: 870_00 })
   expect(await totals('products')).toMatchObject({ qty: 7, net: 870_00, refunded: 1 })
   expect(await totals('categories')).toMatchObject({ net: 870_00 })
@@ -76,10 +81,14 @@ it('runs every report and exports it to Excel', async () => {
 })
 
 it('builds the dashboard', async () => {
-  const d = await act('dashboard.get', {})
+  const d = await act('dashboard.get', { span: 'day' })
   expect(d).toMatchObject({ today: '2026-12-30', now: { bills: 2, sales: 870_00, net: 577_00, average: 435_00 }, shift: null })
   expect(d.top[0]).toMatchObject({ name: 'Cola', qty: 5 })
   expect(d.trend.at(-1).total).toBe(870_00)
+  expect(d.now.discount).toBe(30_00)
+  expect(d.cancelled).toEqual({ count: 1, total: 293_00 })
+  expect(d.categories.reduce((a: number, c: { total: number }) => a + c.total, 0)).toBe(870_00)
+  for (const span of ['week', 'month']) expect(await act('dashboard.get', { span })).toMatchObject({ now: { sales: 870_00 } })
 })
 
 it('exports the menu, and importing it again changes nothing', async () => {
@@ -103,7 +112,7 @@ it('hashes PINs and keeps cashiers away from standing discounts', async () => {
   const h = await hashPin('4821')
   expect(h).not.toContain('4821')
   expect([await pinMatches(h, '4821'), await pinMatches(h, '4822')]).toEqual([true, false])
-  const c = { id: null, name: 'Ravi', mobile: '9876543210', address: '', gstin: '', note: '', discountBps: 9000 }
+  const c = { id: null, name: 'Ravi', mobile: '9876543210', address: '', gstin: '', note: '', birthday: null, discountBps: 9000 }
   await expect(act('customers.save', c, 'cashier')).rejects.toMatchObject({ code: 'FORBIDDEN' })
   await act('customers.save', { ...c, discountBps: 500 }, 'manager')
   await expect(act('customers.save', c, 'manager')).rejects.toMatchObject({ code: 'TAKEN' })
@@ -120,4 +129,35 @@ it('edits products and extras without touching old bills', async () => {
   await act('menu.saveGroup', { ...g, modifiers: g.modifiers.slice(1) })
   expect((await getMenu(shop.db)).groups.find((x) => x.id === g.id)!.modifiers).toHaveLength(g.modifiers.length - 1)
   expect((await act('audit.list', { q: 'price changed', before: null }))[0].summary).toContain('₹279')
+})
+
+it('writes the day report by itself once the day is over, and only once', async () => {
+  await closeDays(shop.db, NOON)
+  expect(await shop.db.dayReport.count()).toBe(0) // still open for business
+  await closeDays(shop.db, NOON + 86_400_000)
+  await closeDays(shop.db, NOON + 86_400_000)
+  const [r] = await act('days.list', {})
+  expect(r).toMatchObject({ date: day.from, bills: 2, sales: 870_00, net: 577_00 })
+  expect(await shop.db.dayReport.count()).toBe(1)
+  expect(await act('days.get', { date: day.from })).toMatchObject({ discount: 30_00, cancelled: { count: 1, amount: 293_00 }, expenses: [{ category: 'Gas', amount: 50_00 }] })
+  expect(await shop.db.printJob.count({ where: { kind: 'day' } })).toBe(1)
+})
+
+it('lets a super admin change what a role may do, and nobody else', async () => {
+  const s = await act('settings.get', {})
+  const changed = { ...s, permissions: { cashier: ['pos', 'reports'] } }
+  await expect(act('settings.save', changed, 'owner')).rejects.toMatchObject({ code: 'FORBIDDEN' })
+  await act('settings.save', changed)
+  const { permissions } = await getSettings(shop.db)
+  const cashier = { perms: permsOf('cashier', permissions) }
+  expect([can(cashier, 'reports'), can(cashier, 'expenses')]).toEqual([true, false])
+  await expect(act('staff.save', { id: null, name: 'Boss', role: 'super_admin', pin: '7788', active: true }, 'owner')).rejects.toMatchObject({ code: 'FORBIDDEN' })
+  await act('settings.save', s)
+})
+
+it('counts things sold as they are bought', async () => {
+  await act('recipes.direct', { productId: shop.id('Cola') })
+  const item = await shop.db.ingredient.findUniqueOrThrow({ where: { name: 'Cola' } })
+  expect(item.unit).toBe('pcs')
+  await expect(act('recipes.direct', { productId: shop.id('Cola') })).rejects.toMatchObject({ code: 'HAS_RECIPE' })
 })

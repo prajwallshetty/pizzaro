@@ -2,11 +2,11 @@ import { rupees } from '../../pricing'
 import { z } from 'zod'
 import { AppError } from '../../errors'
 import { businessDate, formatWhen } from '../../time'
-import { PAY_METHODS } from '../../types'
 import { audit, getSettings, inTx, isUniqueError } from '../db'
 import { addExpense, closeShift, currentShift, moveCash, openShift, voidExpense } from '../register'
 import { dashboard, REPORTS, runReport } from '../reports'
 import { applyMoves, recordPurchase, stockList, type Move } from '../stock'
+import { dayReport, type DayReportData } from '../day'
 import { command, query } from './define'
 import { enqueue, receiptPrinter } from '../jobs'
 
@@ -16,12 +16,12 @@ const money = z.number().int().min(0).max(1_00_00_000_00)
 export const date = z.string().regex(/^\d{4}-(0\d|1[0-2])-([0-2]\d|3[01])$/, 'Choose a date')
 const qty = z.number().positive('Enter a quantity').max(1e8)
 const none = z.object({})
-const method = z.enum(PAY_METHODS as ['cash', 'upi', 'card', 'other'])
+const method = z.string().regex(/^[a-z0-9_]{1,20}$/)
 
 export const office = {
-  'dashboard.get': query('dashboard', none, async ({ db, now }) => {
+  'dashboard.get': query('dashboard', z.object({ span: z.enum(['day', 'week', 'month']) }), async ({ db, input, now }) => {
     const s = await getSettings(db)
-    return { ...(await dashboard(db, businessDate(now, s.numbering.dayStartHour))), shift: await currentShift(db) }
+    return { ...(await dashboard(db, businessDate(now, s.numbering.dayStartHour), input.span)), shift: await currentShift(db) }
   }),
   'reports.list': query('reports', none, async () => REPORTS.map(({ run: _, ...r }) => r)),
   'reports.run': query('reports', z.object({ id: text(30), from: date, to: date }).refine((r) => r.from <= r.to, 'The start date is after the end date'), async ({ db, input }) => runReport(db, input.id, input)),
@@ -39,8 +39,8 @@ export const office = {
     return { open: open > 0, lastCounted: last?.countedCash ?? null }
   }),
   'register.open': command('register', z.object({ openingCash: money }), async ({ db, input, user, now }) => openShift(db, input.openingCash, user, now)),
-  'register.move': command('register', z.object({ amount: money.min(1, 'Enter an amount'), out: z.boolean(), reason: text(100).min(3, 'Say what it is for') }), async ({ db, input, user }) =>
-    moveCash(db, input.out ? -input.amount : input.amount, input.reason, user),
+  'register.move': command('register', z.object({ amount: money.min(1, 'Enter an amount'), out: z.boolean(), withdrawal: z.boolean().default(false), reason: text(100).min(3, 'Say what it is for') }), async ({ db, input, user }) =>
+    moveCash(db, input.out ? -input.amount : input.amount, input.reason, user, input.withdrawal),
   ),
   'register.close': command('register', z.object({ countedCash: money, note: text(200) }), async ({ db, input, user }) => ({ id: await closeShift(db, input.countedCash, input.note, user) })),
   'register.print': command('register', z.object({ id }), async ({ db, input }) => {
@@ -49,12 +49,25 @@ export const office = {
     await enqueue(db, { kind: 'shift', printerId: printer.id, payload: { shiftId: input.id }, isReprint: true })
   }),
 
+  'days.list': query('reports', none, async ({ db }) =>
+    (await db.dayReport.findMany({ orderBy: { businessDate: 'desc' }, take: 60 })).map((d) => {
+      const x = d.data as unknown as DayReportData
+      return { date: d.businessDate, bills: x.bills, sales: x.sales, net: x.net, difference: x.shifts.reduce((a, s) => a + (s.counted === null ? 0 : s.counted - s.expected), 0) }
+    }),
+  ),
+  'days.get': query('reports', z.object({ date }), async ({ db, input }) => dayReport(db, input.date)),
+  'days.print': command('reports', z.object({ date }), async ({ db, input }) => {
+    const printer = await receiptPrinter(db)
+    if (!printer) throw new AppError(409, 'NO_PRINTER', 'Set up a customer bill printer in Settings first.')
+    await enqueue(db, { kind: 'day', printerId: printer.id, payload: { date: input.date }, isReprint: true })
+  }),
+
   'expenses.list': query('expenses', z.object({ from: date, to: date }), async ({ db, input }) =>
     (await db.expense.findMany({ where: { voidedAt: null, businessDate: { gte: input.from, lte: input.to } }, orderBy: { id: 'desc' }, take: 300 })).map((e) => ({
-      id: e.id, date: e.businessDate, category: e.category, amount: e.amount, method: e.method, note: e.note, fromDrawer: !!e.shiftId, userName: e.userName,
+      id: e.id, date: e.businessDate, category: e.category, amount: e.amount, method: e.method, note: e.note, receipt: e.receipt, fromDrawer: !!e.shiftId, userName: e.userName,
     })),
   ),
-  'expenses.add': command('expenses', z.object({ date: date.nullable(), category: text(40).min(1, 'Choose a category'), amount: money.min(1, 'Enter an amount'), method, note: text(200), fromDrawer: z.boolean() }), async ({ db, input, user, now }) => addExpense(db, input, user, now)),
+  'expenses.add': command('expenses', z.object({ date: date.nullable(), category: text(40).min(1, 'Choose a category'), amount: money.min(1, 'Enter an amount'), method, note: text(200), receipt: z.string().regex(/^[0-9a-f]{32}$/).nullable().default(null), fromDrawer: z.boolean() }), async ({ db, input, user, now }) => addExpense(db, input, user, now)),
   'expenses.void': command('expenses.void', z.object({ id }), async ({ db, input, user }) => voidExpense(db, input.id, user)),
 
   'inventory.get': query('inventory', none, async ({ db }) => ({
@@ -144,6 +157,20 @@ export const office = {
     const rows = await db.recipeLine.findMany({ distinct: ['productId', 'modifierId'], select: { productId: true, modifierId: true } })
     return { products: rows.flatMap((r) => r.productId ?? []), modifiers: rows.flatMap((r) => r.modifierId ?? []) }
   }),
+  /** For things sold as they are bought, like bottled drinks: one stock item per variant, used one by one. */
+  'recipes.direct': command('inventory', z.object({ productId: id }), async ({ db, input, user }) =>
+    unique('stock item', () => inTx(db, async (tx) => {
+      const p = await tx.product.findUniqueOrThrow({ where: { id: input.productId }, include: { prices: { include: { size: true } } } })
+      if (p.isCombo) throw new AppError(409, 'COMBO', 'A combo uses the stock of the products in it.')
+      if (await tx.recipeLine.count({ where: { productId: p.id } })) throw new AppError(409, 'HAS_RECIPE', 'This product already has a recipe.')
+      const kinds = p.price === null ? p.prices.map((x) => ({ sizeId: x.sizeId, name: `${p.name} ${x.size.name}` })) : [{ sizeId: null, name: p.name }]
+      for (const k of kinds) {
+        const item = (await tx.ingredient.findUnique({ where: { name: k.name.slice(0, 60) } })) ?? (await tx.ingredient.create({ data: { name: k.name.slice(0, 60), unit: 'pcs' } }))
+        await tx.recipeLine.create({ data: { productId: p.id, sizeId: k.sizeId, ingredientId: item.id, qty: 1 } })
+      }
+      await audit(tx, user, 'recipe.save', `${p.name} is now counted as stock`)
+    })),
+  ),
   'recipes.save': command(
     'inventory',
     z.object({ productId: id.nullable(), modifierId: id.nullable(), lines: z.array(z.object({ ingredientId: id, sizeId: id.nullable(), qty })).max(300) })

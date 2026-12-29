@@ -28,10 +28,10 @@ export function Inventory({ today, cloud }: { today: string; cloud: boolean }) {
   const low = items.filter((i) => i.low)
   return (
     <>
-      <PageHead title="Inventory" hint={`${items.length} ingredients worth ${rupees(items.reduce((a, i) => a + i.value, 0))}`}>
+      <PageHead title="Inventory" hint={`${items.length} stock items worth ${rupees(items.reduce((a, i) => a + i.value, 0))}`}>
         {!cloud && (
           <>
-            <Button variant="outline" onClick={() => setOpen({ item: null })}><Plus /> Ingredient</Button>
+            <Button variant="outline" onClick={() => setOpen({ item: null })}><Plus /> Stock item</Button>
             <Button variant="outline" disabled={!items.length} onClick={() => setOpen('change')}><ClipboardCheck /> Count, waste or move</Button>
             <Button disabled={!items.length} onClick={() => setOpen('purchase')}><Truck /> Add purchase</Button>
           </>
@@ -41,7 +41,7 @@ export function Inventory({ today, cloud }: { today: string; cloud: boolean }) {
       {tab === 'stock' && (
         <div className="space-y-3">
           {low.length > 0 && <p role="status" className="rounded-2xl bg-warning-soft px-4 py-3 font-semibold text-warning">Running low: {low.map((i) => `${i.name} (${q3(i.total)} ${i.unit})`).join(', ')}</p>}
-          <Card className="p-2">{!items.length ? <Empty title="No ingredients yet">Add what you buy, such as cheese in grams or dough balls in pieces. Then set recipes, and stock goes down with every bill.</Empty> : (
+          <Card className="p-2">{!items.length ? <Empty title="No stock yet">Add what you buy, such as flour in grams or bottled water in pieces. Then set recipes, and stock goes down with every bill.</Empty> : (
             <div className="overflow-x-auto"><table className="w-full min-w-[42rem] text-sm">
               <thead><tr className="border-b"><th className={th}>Ingredient</th>{data.locations.map((l) => <th key={l.id} className={`${th} text-right`}>{l.name}</th>)}<th className={`${th} text-right`}>Total</th><th className={`${th} text-right`}>Average cost</th><th className={`${th} text-right`}>Value</th><th className={th}>Status</th><th /></tr></thead>
               <tbody>{items.map((i) => (
@@ -56,7 +56,7 @@ export function Inventory({ today, cloud }: { today: string; cloud: boolean }) {
           )}</Card>
         </div>
       )}
-      {tab === 'recipes' && <Recipes items={items} cloud={cloud} />}
+      {tab === 'recipes' && <Recipes items={items} cloud={cloud} onStock={() => void reload()} />}
       {tab === 'purchases' && <Purchases key={version} />}
       {tab === 'moves' && <Moves key={version} items={items} />}
       {tab === 'suppliers' && (
@@ -229,7 +229,7 @@ function Moves({ items }: { items: Item[] }) {
   )
 }
 
-function Recipes({ items, cloud }: { items: Item[]; cloud: boolean }) {
+function Recipes({ items, cloud, onStock }: { items: Item[]; cloud: boolean; onStock: () => void }) {
   const menu = useAction('menu.get', { all: false }).data
   const covered = useAction('recipes.covered', {})
   const [pick, setPick] = useState<{ productId: number | null; modifierId: number | null; name: string; sizes: { id: number; name: string }[] } | null>(null)
@@ -238,17 +238,17 @@ function Recipes({ items, cloud }: { items: Item[]; cloud: boolean }) {
   const RecipeButton = ({ on, name, onClick }: { on: boolean; name: string; onClick: () => void }) => <button onClick={onClick} className="flex h-11 items-center gap-2 rounded-full border px-4 text-sm font-semibold hover:bg-muted">{name} {on ? <Badge tone="good">Set</Badge> : <Badge>No recipe</Badge>}</button>
   return (
     <div className="space-y-3">
-      <Card><CardTitle title="Products" hint="What one piece uses. A half-and-half uses half of each, and a combo uses the recipes of its parts." />
+      <Card><CardTitle title="Products" hint="What one piece uses. A combo uses the recipes of its parts." />
         <div className="flex flex-wrap gap-2">{menu.products.filter((p) => !p.isCombo).map((p) => <RecipeButton key={p.id} name={p.name} on={covered.data!.products.includes(p.id)} onClick={() => setPick({ productId: p.id, modifierId: null, name: p.name, sizes: p.price === null ? sizesOf(Object.keys(p.prices)) : [] })} />)}</div>
         {!menu.products.length && <p className="text-sm text-muted-foreground">Add products on the Menu page first.</p>}
       </Card>
       {menu.groups.map((g) => <Card key={g.id}><CardTitle title={g.name} /><div className="flex flex-wrap gap-2">{g.modifiers.map((m) => <RecipeButton key={m.id} name={m.name} on={covered.data!.modifiers.includes(m.id)} onClick={() => setPick({ productId: null, modifierId: m.id, name: m.name, sizes: menu.sizes })} />)}</div></Card>)}
-      {pick && <RecipeForm key={pick.name} pick={pick} items={items} cloud={cloud} onClose={() => setPick(null)} onDone={() => (setPick(null), void covered.reload())} />}
+      {pick && <RecipeForm key={pick.name} pick={pick} items={items} cloud={cloud} onClose={() => setPick(null)} onDone={() => (setPick(null), void covered.reload(), onStock())} />}
     </div>
   )
 }
 
-/** One row per ingredient, with an amount for every size or one per size. */
+/** One row per ingredient, with an amount for every variant or one per variant. */
 function RecipeForm({ pick, items, cloud, onClose, onDone }: FormProps & { pick: { productId: number | null; modifierId: number | null; name: string; sizes: { id: number; name: string }[] }; items: Item[]; cloud: boolean }) {
   const saved = useAction('recipes.get', { productId: pick.productId, modifierId: pick.modifierId }).data
   const [rows, setRows] = useState<{ ingredientId: number; qty: Record<string, string> }[] | null>(null)
@@ -257,7 +257,7 @@ function RecipeForm({ pick, items, cloud, onClose, onDone }: FormProps & { pick:
     const ids = [...new Set(saved.map((l) => l.ingredientId))]
     setRows([...ids.map((ingredientId) => ({ ingredientId, qty: Object.fromEntries(saved.filter((l) => l.ingredientId === ingredientId).map((l) => [l.sizeId ?? 'all', String(l.qty)])) })), ...(ids.length ? [] : [{ ingredientId: 0, qty: {} }])])
   }
-  const cols = [{ key: 'all', name: pick.sizes.length ? 'Every size' : 'Amount' }, ...pick.sizes.map((z) => ({ key: String(z.id), name: z.name }))]
+  const cols = [{ key: 'all', name: pick.sizes.length ? 'Every variant' : 'Amount' }, ...pick.sizes.map((z) => ({ key: String(z.id), name: z.name }))]
   const lines = (rows ?? []).filter((r) => r.ingredientId).flatMap((r) => Object.entries(r.qty).filter(([, v]) => num(v) > 0).map(([k, v]) => ({ ingredientId: r.ingredientId, sizeId: k === 'all' ? null : Number(k), qty: num(v) })))
   const cost = (key: string) => lines.filter((l) => l.sizeId === null || String(l.sizeId) === key).reduce((a, l) => a + l.qty * (items.find((i) => i.id === l.ingredientId)?.avgCost ?? 0), 0)
   return (
@@ -283,6 +283,12 @@ function RecipeForm({ pick, items, cloud, onClose, onDone }: FormProps & { pick:
           )}
           {rows && items.length > 0 && <Button size="sm" variant="outline" onClick={() => setRows([...rows, { ingredientId: 0, qty: {} }])}><Plus /> Add ingredient</Button>}
         </div>
+        {!cloud && pick.productId && saved && !saved.length && (
+          <div className="flex items-center justify-between gap-3 border-t bg-muted px-6 py-3 text-sm">
+            <span>Sold as you buy it, like a bottled drink? Then no recipe is needed.</span>
+            <Button size="sm" variant="outline" disabled={busy} onClick={async () => (await submit(() => call('recipes.direct', { productId: pick.productId! }), `${pick.name} is now counted as stock, in pieces`)) && onDone()}>Count it as stock</Button>
+          </div>
+        )}
         {!cloud && <div className="border-t p-4"><Button type="submit" className="w-full" disabled={busy || !rows}>Save recipe</Button></div>}
       </form>
     </Dialog>

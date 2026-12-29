@@ -2,10 +2,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { ApiError, call } from '@/lib/client'
+import { useConnected, useLive } from './live'
 import type { ActionName, InputOf, OutputOf } from '@/lib/server/actions'
 
 /** Load something and keep it fresh. Old data stays on screen while new data loads. */
-export function useAction<K extends ActionName>(name: K, input: InputOf<K>, every = 0) {
+export function useAction<K extends ActionName>(name: K, input: InputOf<K>, every = 0, enabled = true) {
   const [data, setData] = useState<OutputOf<K> | null>(null)
   const [error, setError] = useState<string | null>(null)
   const key = JSON.stringify(input)
@@ -19,12 +20,15 @@ export function useAction<K extends ActionName>(name: K, input: InputOf<K>, ever
       if (mine === latest.current) setError((e as Error).message)
     }
   }, [name, key])
+  useEffect(() => void (enabled && reload()), [reload, enabled])
+  const live = useConnected()
+  useLive(name, every > 0, () => void reload())
   useEffect(() => {
-    void reload()
     if (!every) return
-    const t = setInterval(() => document.visibilityState === 'visible' && void reload(), every)
+    // Changes are announced while connected; asking now and then only catches things that depend on time.
+    const t = setInterval(() => document.visibilityState === 'visible' && void reload(), live ? Math.max(every * 4, 10_000) : every)
     return () => clearInterval(t)
-  }, [reload, every])
+  }, [reload, every, live])
   return { data, error, reload, setData }
 }
 

@@ -4,8 +4,9 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { call } from '@/lib/client'
 import { can } from '@/lib/perms'
 import type { PrintReport } from '@/lib/server/jobs'
-import { PRINT_LABEL, type JobDTO, type Role } from '@/lib/types'
+import { PRINT_LABEL, type JobDTO } from '@/lib/types'
 import { useAction, useSubmit } from './hooks'
+import { useUser } from './user'
 import { Badge, type Tone } from './ui/card'
 import { Button } from './ui/button'
 
@@ -26,7 +27,8 @@ export const JobBadge = ({ job }: { job: JobDTO }) => {
 }
 
 /** Printing problems, visible on every screen until someone deals with them. */
-export function PrintAlerts({ role }: { role: Role }) {
+export function PrintAlerts() {
+  const user = useUser()
   const { report, reload } = usePrintStatus()
   const { busy, submit } = useSubmit()
   const jobs = report?.attention ?? []
@@ -44,14 +46,14 @@ export function PrintAlerts({ role }: { role: Role }) {
   if (!report.serviceUp)
     return (
       <Bar tone="bad">
-        <p className="flex-1"><b>The print service is not running.</b> Bills are saved, but nothing prints. Restart PizzaPOS on the shop computer.</p>
+        <p className="flex-1"><b>The print service is not running.</b> Bills are saved, but nothing prints. Restart PIZZARO POS on the shop computer.</p>
       </Bar>
     )
   return (
     <>
-      {!report.kitchenReady && can(role, 'pos') && (
+      {!report.kitchenReady && can(user, 'pos') && (
         <Bar tone="warn">
-          <p className="flex-1"><b>No kitchen printer yet.</b> KOTs cannot print until {can(role, 'settings') ? <a className="underline" href="/settings#printers">one is added in Settings</a> : 'an admin adds one in Settings'}.</p>
+          <p className="flex-1"><b>No kitchen printer yet.</b> KOTs cannot print until {can(user, 'settings') ? <a className="underline" href="/settings#printers">one is added in Settings</a> : 'an admin adds one in Settings'}.</p>
         </Bar>
       )}
       {report.kitchenReady && (all ? jobs : jobs.slice(0, 2)).map((j) => (
@@ -60,7 +62,7 @@ export function PrintAlerts({ role }: { role: Role }) {
             <b>{j.orderNo ? `Order ${j.orderNo}: ` : ''}{PRINT_LABEL[j.kind]} {j.status === 'uncertain' ? 'may not have printed' : j.status === 'failed' ? 'did not print' : 'is waiting for the printer'}{j.printer && ` (${j.printer})`}.</b>{' '}
             {j.error}{j.status === 'uncertain' && '. Check the printer before printing again.'}
           </p>
-          {(j.status === 'failed' || j.status === 'uncertain') && can(role, 'kitchen') && (
+          {(j.status === 'failed' || j.status === 'uncertain') && can(user, 'kitchen') && (
             <span className="flex flex-wrap gap-2">
               {j.status === 'uncertain' && <Button size="sm" variant="outline" disabled={busy} onClick={() => act(() => call('print.ack', { id: j.id, didPrint: true }))}>It printed</Button>}
               <Button size="sm" disabled={busy} onClick={() => act(() => call('print.retry', { id: j.id }), 'Sent to the printer again')}><Printer /> Print again</Button>

@@ -13,7 +13,8 @@ datasource db {
 }
 
 enum Role {
-  admin
+  super_admin
+  owner
   manager
   cashier
   kitchen
@@ -42,13 +43,6 @@ enum KitchenStatus {
   completed
 }
 
-enum PayMethod {
-  cash
-  upi
-  card
-  other
-}
-
 enum KotKind {
   new
   change
@@ -59,7 +53,9 @@ enum PrintKind {
   kot
   receipt
   refund
+  cancel
   shift
+  day
   test
 }
 
@@ -133,6 +129,7 @@ model Counter {
 
 // --- Menu -------------------------------------------------------------------
 
+/// A variant such as Half, Full or 500 ml. Shared by every product that is sold in it.
 model Size {
   id     Int             @id @default(autoincrement())
   name   String
@@ -152,32 +149,33 @@ model Category {
   printerId Int?
   printer   Printer?   @relation(fields: [printerId], references: [id])
   sort      Int        @default(0)
+  available Boolean    @default(true) // off: nothing in it can be sold for now
   active    Boolean    @default(true)
   products  Product[]
 }
 
 model Product {
-  id         Int                    @id @default(autoincrement())
-  categoryId Int
-  category   Category               @relation(fields: [categoryId], references: [id])
-  name       String
-  code       String?                @unique
-  image      String?
-  isVeg      Boolean                @default(true)
-  isCombo    Boolean                @default(false)
-  allowHalf  Boolean                @default(false)
-  price      Int? // sold at one price; otherwise see prices
-  gstBps     Int?
-  hsn        String?
-  printerId  Int?
-  printer    Printer?               @relation(fields: [printerId], references: [id])
-  available  Boolean                @default(true)
-  active     Boolean                @default(true)
-  sort       Int                    @default(0)
-  prices     ProductPrice[]
-  groups     ProductModifierGroup[]
-  slots      ComboSlot[]
-  recipe     RecipeLine[]
+  id          Int                    @id @default(autoincrement())
+  categoryId  Int
+  category    Category               @relation(fields: [categoryId], references: [id])
+  name        String
+  description String                 @default("")
+  code        String?                @unique
+  image       String?
+  isVeg       Boolean                @default(true)
+  isCombo     Boolean                @default(false)
+  price       Int? // sold at one price; otherwise see prices
+  gstBps      Int?
+  hsn         String?
+  printerId   Int?
+  printer     Printer?               @relation(fields: [printerId], references: [id])
+  available   Boolean                @default(true)
+  active      Boolean                @default(true)
+  sort        Int                    @default(0)
+  prices      ProductPrice[]
+  groups      ProductModifierGroup[]
+  slots       ComboSlot[]
+  recipe      RecipeLine[]
 }
 
 model ProductPrice {
@@ -237,7 +235,7 @@ model ProductModifierGroup {
   @@unique([productId, groupId])
 }
 
-/// One choice inside a combo, e.g. "Pick a pizza".
+/// One choice inside a combo, e.g. "Pick a drink".
 model ComboSlot {
   id        Int           @id @default(autoincrement())
   productId Int
@@ -257,17 +255,21 @@ model ComboOption {
 }
 
 model Offer {
-  id          Int     @id @default(autoincrement())
-  name        String
-  isPercent   Boolean
-  value       Int
-  minBill     Int     @default(0)
-  maxDiscount Int?
-  startsOn    String?
-  endsOn      String?
-  days        Int[] // 0 = Sunday; empty = every day
-  active      Boolean @default(true)
-  sort        Int     @default(0)
+  id             Int     @id @default(autoincrement())
+  name           String
+  isPercent      Boolean
+  value          Int
+  minBill        Int     @default(0)
+  maxDiscount    Int?
+  startsOn       String?
+  endsOn         String?
+  days           Int[] // 0 = Sunday; empty = every day
+  code           String? @unique // coupon: only works when this is typed in
+  maxUses        Int? // bills in total
+  maxPerCustomer Int?
+  birthdayDays   Int? // only this many days around the customer's birthday
+  active         Boolean @default(true)
+  sort           Int     @default(0)
 }
 
 // --- Customers --------------------------------------------------------------
@@ -279,6 +281,7 @@ model Customer {
   address     String       @default("")
   gstin       String       @default("")
   note        String       @default("")
+  birthday    String? // MM-DD
   discountBps Int          @default(0)
   points      Int          @default(0)
   active      Boolean      @default(true)
@@ -320,11 +323,13 @@ model Order {
   address       String        @default("")
   note          String        @default("")
   splitFromId   Int?
+  mergedIntoId  Int? // cancelled because its items moved to that order
 
   subtotal       Int
   discountKind   String // none | percent | flat | offer | customer
   discountValue  Int     @default(0)
   offerId        Int?
+  couponCode     String  @default("")
   discountLabel  String  @default("")
   billDiscount   Int     @default(0)
   points         Int     @default(0)
@@ -383,6 +388,8 @@ model OrderItem {
   note         String  @default("")
   qty          Int
   sentQty      Int     @default(0) // already on a KOT
+  stockQty     Int     @default(0) // already taken out of stock
+  freeValue    Int     @default(0) // complimentary: what the line would have cost
   basePrice    Int
   unitPrice    Int
   lineTotal    Int
@@ -395,40 +402,40 @@ model OrderItem {
 }
 
 model Payment {
-  id      Int       @id @default(autoincrement())
+  id      Int      @id @default(autoincrement())
   orderId Int
-  order   Order     @relation(fields: [orderId], references: [id])
-  method  PayMethod
+  order   Order    @relation(fields: [orderId], references: [id])
+  method  String
   amount  Int
-  ref     String    @default("")
+  ref     String   @default("")
   shiftId Int
-  at      DateTime  @default(now()) @db.Timestamptz(3)
+  at      DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([orderId])
   @@index([shiftId])
 }
 
 model Refund {
-  id           Int       @id @default(autoincrement())
+  id           Int      @id @default(autoincrement())
   orderId      Int
-  order        Order     @relation(fields: [orderId], references: [id])
-  clientRef    String    @unique
-  number       String    @unique
+  order        Order    @relation(fields: [orderId], references: [id])
+  clientRef    String   @unique
+  number       String   @unique
   businessDate String
   amount       Int
   taxable      Int
   cgst         Int
   sgst         Int
   taxGroups    Json
-  method       PayMethod
+  method       String
   reason       String
   items        Json // [{ itemId, name, qty, amount }]
-  cost         Int       @default(0)
+  cost         Int      @default(0)
   restocked    Boolean
   shiftId      Int
   userName     String
   approvedBy   String
-  at           DateTime  @default(now()) @db.Timestamptz(3)
+  at           DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([businessDate])
 }
@@ -514,13 +521,14 @@ model Shift {
 }
 
 model CashMove {
-  id       Int      @id @default(autoincrement())
-  shiftId  Int
-  shift    Shift    @relation(fields: [shiftId], references: [id])
-  amount   Int // positive: put in, negative: taken out
-  reason   String
-  userName String
-  at       DateTime @default(now()) @db.Timestamptz(3)
+  id         Int      @id @default(autoincrement())
+  shiftId    Int
+  shift      Shift    @relation(fields: [shiftId], references: [id])
+  amount     Int // positive: put in, negative: taken out
+  withdrawal Boolean  @default(false) // to the owner or the bank
+  reason     String
+  userName   String
+  at         DateTime @default(now()) @db.Timestamptz(3)
 }
 
 model Expense {
@@ -528,8 +536,9 @@ model Expense {
   businessDate String
   category     String
   amount       Int
-  method       PayMethod
+  method       String
   note         String    @default("")
+  receipt      String? // file in data/receipts
   shiftId      Int? // set when paid from the drawer
   shift        Shift?    @relation(fields: [shiftId], references: [id])
   userName     String
@@ -655,4 +664,12 @@ model SyncOutbox {
   id    BigInt @id @default(autoincrement())
   table String
   rowId String
+}
+
+/// End-of-day report, written by the local service when the business day is over.
+model DayReport {
+  id           Int      @id @default(autoincrement())
+  businessDate String   @unique
+  data         Json
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
 }

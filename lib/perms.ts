@@ -1,36 +1,51 @@
 import type { Role } from './types'
 
-/** Who may do what. The server checks this on every action; the screens only hide buttons. */
+/** What can be allowed, in the words shown in Settings, and which roles may do it unless Settings says otherwise. */
 export const PERMS = {
-  dashboard: ['admin', 'manager'],
-  pos: ['admin', 'manager', 'cashier'],
-  kitchen: ['admin', 'manager', 'cashier', 'kitchen'],
-  'bill.cancel': ['admin', 'manager'],
-  'bill.refund': ['admin', 'manager'],
-  'discount.any': ['admin', 'manager'],
-  customers: ['admin', 'manager', 'cashier'],
-  'customers.edit': ['admin', 'manager'],
-  register: ['admin', 'manager', 'cashier'],
-  expenses: ['admin', 'manager', 'cashier'],
-  'expenses.void': ['admin', 'manager'],
-  'menu.sellout': ['admin', 'manager', 'cashier', 'kitchen'],
-  'menu.edit': ['admin', 'manager'],
-  inventory: ['admin', 'manager', 'inventory'],
-  reports: ['admin', 'manager'],
-  audit: ['admin', 'manager'],
-  staff: ['admin'],
-  settings: ['admin'],
-  any: ['admin', 'manager', 'cashier', 'kitchen', 'inventory'],
-} satisfies Record<string, Role[]>
+  dashboard: ['See the dashboard', ['manager']],
+  pos: ['Take orders and bill', ['manager', 'cashier']],
+  kitchen: ['Kitchen screen and reprinting tickets', ['manager', 'cashier', 'kitchen']],
+  'bill.cancel': ['Cancel bills and orders the kitchen has', ['manager']],
+  'bill.refund': ['Refund bills', ['manager']],
+  'bill.free': ['Give items away (complimentary)', ['manager']],
+  'discount.any': ['Discounts above the cashier limit', ['manager']],
+  customers: ['See and add customers', ['manager', 'cashier']],
+  'customers.edit': ['Give customers a standing discount', ['manager']],
+  register: ['Open, count and close the cash register', ['manager', 'cashier']],
+  expenses: ['Record expenses', ['manager', 'cashier']],
+  'expenses.void': ['Remove an expense', ['manager']],
+  'menu.sellout': ['Mark items as sold out', ['manager', 'cashier', 'kitchen']],
+  'menu.edit': ['Change the menu, prices, offers and coupons', ['manager']],
+  inventory: ['Stock, purchases and recipes', ['manager', 'inventory']],
+  reports: ['Reports and day reports', ['manager']],
+  audit: ['Activity and login history', ['manager']],
+  staff: ['Staff accounts', []],
+  settings: ['Settings, printers and backups', []],
+} satisfies Record<string, [string, Role[]]>
 
-export type Perm = keyof typeof PERMS
-export const can = (role: Role, perm: Perm) => (PERMS[perm] as Role[]).includes(role)
+export type Perm = keyof typeof PERMS | 'any'
+export const PERM_IDS = Object.keys(PERMS) as (keyof typeof PERMS)[]
+/** Roles whose permissions can be changed. The super admin always has all of them. */
+export const EDITABLE_ROLES = ['owner', 'manager', 'cashier', 'kitchen', 'inventory'] as const
+export type RolePerms = Partial<Record<(typeof EDITABLE_ROLES)[number], string[]>>
 
-/** First page each role sees after signing in. */
-export const HOME: Record<Role, string> = {
-  admin: '/',
-  manager: '/',
-  cashier: '/pos',
-  kitchen: '/kitchen',
-  inventory: '/inventory',
+export function permsOf(role: Role, saved: RolePerms): Perm[] {
+  if (role === 'super_admin') return ['any', ...PERM_IDS]
+  const own = saved[role] ?? PERM_IDS.filter((p) => role === 'owner' || (PERMS[p][1] as Role[]).includes(role))
+  return ['any', ...PERM_IDS.filter((p) => own.includes(p))]
+}
+
+/** The server checks this on every action; the screens only hide buttons. */
+export const can = (who: { perms: Perm[] }, perm: Perm) => who.perms.includes(perm)
+
+/** Screens and what each needs, in the order used to pick someone's first page. */
+const PAGES: [string, Perm][] = [
+  ['/', 'dashboard'], ['/pos', 'pos'], ['/kitchen', 'kitchen'], ['/inventory', 'inventory'], ['/register', 'register'], ['/expenses', 'expenses'],
+  ['/customers', 'customers'], ['/menu', 'menu.sellout'], ['/reports', 'reports'], ['/staff', 'audit'], ['/settings', 'settings'],
+]
+const FIRST: Partial<Record<Role, string>> = { cashier: '/pos', kitchen: '/kitchen', inventory: '/inventory' }
+export const hasPage = (perms: string[]) => PAGES.some(([, p]) => perms.includes(p))
+export function home(who: { role: Role; perms: Perm[] }): string {
+  const mine = PAGES.filter(([, p]) => can(who, p)).map(([path]) => path)
+  return mine.find((p) => p === FIRST[who.role]) ?? mine[0] ?? '/login'
 }

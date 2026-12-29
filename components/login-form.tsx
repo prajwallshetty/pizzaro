@@ -2,7 +2,6 @@
 import { Delete } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { call } from '@/lib/client'
-import { HOME } from '@/lib/perms'
 import { ROLE_LABEL, type Role } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { useSubmit } from './hooks'
@@ -11,7 +10,7 @@ import { Field, Input } from './ui/form'
 
 type Person = { id: number; name: string; role: Role }
 
-export function LoginForm({ people }: { people: Person[] | null }) {
+export function LoginForm({ people, logo }: { people: Person[] | null; logo: string }) {
   const [person, setPerson] = useState<Person | null>(people?.length === 1 ? people[0] : null)
   const [pin, setPin] = useState('')
   const [name, setName] = useState('')
@@ -20,7 +19,7 @@ export function LoginForm({ people }: { people: Person[] | null }) {
 
   const enter = async () => {
     const r = await submit(() => (people ? call('auth.login', { userId: person!.id, pin, key: '' }) : call('auth.cloudLogin', { name, pin, key })))
-    if (r) location.assign(HOME[r.role])
+    if (r) location.assign(r.home)
     else setPin('')
   }
   useEffect(() => {
@@ -38,7 +37,7 @@ export function LoginForm({ people }: { people: Person[] | null }) {
   return (
     <main className="grid min-h-dvh place-items-center p-4">
       <div className="w-full max-w-md rounded-[2rem] bg-background p-6 sm:p-8">
-        <img src="/brand/logo.png" alt="Pizzaro" className="mx-auto mb-6 w-60" />
+        <img src={logo || '/brand/logo.png'} alt={logo ? '' : 'PIZZARO POS'} className="mx-auto mb-6 max-h-36 w-60 object-contain" />
         {!people ? (
           <form className="space-y-4" onSubmit={(e) => (e.preventDefault(), void enter())}>
             <Field label="Access key" hint="Set on the cloud server"><Input type="password" value={key} onChange={(e) => setKey(e.target.value)} /></Field>

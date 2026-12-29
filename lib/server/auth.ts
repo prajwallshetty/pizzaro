@@ -1,10 +1,10 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
-import { cookies } from 'next/headers'
+import { cookies, headers } from 'next/headers'
 import { AppError } from '../errors'
-import { can, type Perm } from '../perms'
+import { can, permsOf, type Perm } from '../perms'
 import type { Role } from '../types'
-import { getDb, type Actor, type DB, type Tx } from './db'
+import { audit, getDb, getSettings, type Actor, type DB, type Tx } from './db'
 
 // Everyone signs in with their name and a PIN. A manager's PIN can also approve
 // a single action on a cashier's screen without signing the cashier out.
@@ -41,7 +41,7 @@ async function guarded<T>(key: string, check: () => Promise<T | null>): Promise<
   return ok
 }
 
-export type SessionUser = { id: number; name: string; role: Role }
+export type SessionUser = { id: number; name: string; role: Role; perms: Perm[] }
 
 export async function login(db: DB, userId: number, pin: string, key: string) {
   const wanted = process.env.POS_CLOUD_KEY
@@ -51,9 +51,24 @@ export async function login(db: DB, userId: number, pin: string, key: string) {
   }
   const user = await db.user.findFirst({ where: { id: userId, active: true } })
   if (!user) throw new AppError(404, 'NOT_FOUND', 'This account is not active.')
-  await guarded(`user:${user.id}`, async () => ((await pinMatches(user.pinHash, pin)) ? true : null))
+  try {
+    await guarded(`user:${user.id}`, async () => ((await pinMatches(user.pinHash, pin)) ? true : null))
+  } catch (e) {
+    if (!isCloudView()) await audit(db, user, 'login.failed', `Wrong PIN for ${user.name}`, { detail: await device() })
+    throw e
+  }
   await startSession(db, user.id)
-  return user
+  if (!isCloudView()) await audit(db, user, 'login.ok', `${user.name} signed in`, { detail: await device() })
+  return { role: user.role, perms: permsOf(user.role, (await getSettings(db)).permissions) }
+}
+
+/** Which screen it was, for the login history. */
+async function device() {
+  const h = await headers()
+  const agent = h.get('user-agent') ?? ''
+  const [, os] = /(Android|iPhone|iPad|Windows|Mac OS|Linux)/.exec(agent) ?? []
+  const [, browser] = /(Edg|Firefox|Chrome|Safari)/.exec(agent) ?? []
+  return { device: [browser === 'Edg' ? 'Edge' : browser, os].filter(Boolean).join(' on ') || 'Unknown', address: h.get('x-pos-address') ?? '' }
 }
 
 export async function startSession(db: Tx, userId: number) {
@@ -66,7 +81,11 @@ export async function startSession(db: Tx, userId: number) {
 export async function logout(db: DB) {
   const jar = await cookies()
   const token = jar.get(COOKIE)?.value
-  if (token) await db.session.deleteMany({ where: { id: sha(token) } })
+  if (token) {
+    const user = await sessionUser(db)
+    if (user && !isCloudView()) await audit(db, user, 'login.out', `${user.name} signed out`)
+    await db.session.deleteMany({ where: { id: sha(token) } })
+  }
   jar.delete(COOKIE)
 }
 
@@ -75,15 +94,16 @@ export async function sessionUser(db: DB = getDb()): Promise<SessionUser | null>
   if (!token) return null
   const s = await db.session.findUnique({ where: { id: sha(token) }, include: { user: true } })
   if (!s || s.expiresAt < new Date() || !s.user.active) return null
-  return { id: s.user.id, name: s.user.name, role: s.user.role }
+  return { id: s.user.id, name: s.user.name, role: s.user.role, perms: permsOf(s.user.role, (await getSettings(db)).permissions) }
 }
 
 /** Who allows this: the user, or the manager whose PIN was typed. */
 export async function approver(db: DB, user: SessionUser, perm: Perm, pin: string | undefined): Promise<Actor | null> {
-  if (can(user.role, perm)) return user
+  if (can(user, perm)) return user
   if (!pin) return null
+  const { permissions } = await getSettings(db)
   return guarded(`approve:${user.id}`, async () => {
-    const people = (await db.user.findMany({ where: { active: true } })).filter((u) => can(u.role, perm))
+    const people = (await db.user.findMany({ where: { active: true } })).filter((u) => can({ perms: permsOf(u.role, permissions) }, perm))
     for (const p of people) if (await pinMatches(p.pinHash, pin)) return { id: p.id, name: p.name }
     return null
   })

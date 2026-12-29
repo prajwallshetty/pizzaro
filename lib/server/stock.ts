@@ -43,7 +43,7 @@ export async function usageOf(tx: Tx, items: Sold[]): Promise<Map<number, number
         used.set(l.ingredientId, (used.get(l.ingredientId) ?? 0) + Number(l.qty) * times)
   }
   for (const i of items) {
-    for (const p of i.parts) add((l) => l.productId === p.productId, p.sizeId, i.qty * p.share)
+    for (const p of i.parts) add((l) => l.productId === p.productId, p.sizeId, i.qty)
     for (const m of i.mods) add((l) => l.modifierId === m.id, i.config.sizeId, i.qty)
   }
   return used
@@ -56,6 +56,7 @@ export async function defaultLocation(tx: Tx): Promise<number> {
 
 /** Take the ingredients of sold items out of stock (or put them back). Returns their cost in paise. */
 export async function consume(tx: Tx, items: Sold[], kind: 'sale' | 'sale_return' | 'wastage', info: MoveInfo): Promise<number> {
+  if (!items.length) return 0
   const used = await usageOf(tx, items)
   if (!used.size) return 0
   const locationId = await defaultLocation(tx)

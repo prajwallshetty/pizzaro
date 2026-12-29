@@ -89,8 +89,10 @@ export function taxInside(amount: number, bps: number): TaxGroup {
 }
 
 /** For screens: whole rupees lose the decimals. */
-export const rupees = (paise: number) =>
-  paise % 100 === 0 ? `₹${money(paise).slice(0, -3)}` : `₹${money(paise)}`
+export const rupees = (paise: number) => {
+  const t = `₹${money(Math.abs(paise)).replace(/\.00$/, '')}`
+  return paise < 0 ? `-${t}` : t
+}
 
 /** "12.5" -> 1250. Returns null for anything that is not a non-negative amount. */
 export function toPaise(text: string): number | null {

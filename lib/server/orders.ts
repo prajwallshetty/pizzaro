@@ -5,11 +5,11 @@ import { AppError } from '../errors'
 import { calcBill, taxInside, type TaxGroup, rupees } from '../pricing'
 import type { Settings } from '../settings'
 import { businessDate, financialYear, formatWhen, localDate } from '../time'
-import { PAY_METHODS, type CartLine, type KotLine, type Menu, type Mod, type OrderDTO, type Part } from '../types'
+import { payLabel, type CartLine, type KotLine, type Menu, type Mod, type OrderDTO, type Part } from '../types'
 import { audit, getSettings, inTx, isUniqueError, nextNumber, type Actor, type DB, type Prisma, type Tx } from './db'
 import { enqueue, enqueueKot, receiptPrinter } from './jobs'
 import { getMenu } from './menu'
-import { consume } from './stock'
+import { consume, type Sold } from './stock'
 
 /*
  * One order from first tap to paid bill:
@@ -25,6 +25,8 @@ import { consume } from './stock'
 const id = z.number().int().positive()
 const text = (n: number) => z.string().trim().max(n)
 export const refSchema = z.string().regex(/^[0-9a-f]{32}$/)
+
+const method = z.string().regex(/^[a-z0-9_]{1,20}$/)
 
 export const saveSchema = z.object({
   /** Made once per cart. Sending the same one again can never bill twice. */
@@ -42,7 +44,7 @@ export const saveSchema = z.object({
   lines: z
     .array(
       z.object({
-        itemId: id.optional(), productId: id, sizeId: id.nullable(), halfId: id.nullable(),
+        itemId: id.optional(), productId: id, sizeId: id.nullable(), free: z.boolean().default(false),
         modIds: z.array(id).max(40), choices: z.array(id).max(20), note: text(140), qty: z.number().int().min(1).max(99),
       }),
     )
@@ -52,9 +54,11 @@ export const saveSchema = z.object({
     kind: z.enum(['none', 'percent', 'flat', 'offer', 'customer']),
     value: z.number().int().min(0).max(100_000_00),
     offerId: id.nullable(),
+    /** What was typed in, for offers that need a coupon code. */
+    code: text(20).optional(),
   }).refine((d) => d.kind !== 'percent' || d.value <= 10000, 'Discount cannot be more than 100%'),
   points: z.number().int().min(0),
-  payments: z.array(z.object({ method: z.enum(PAY_METHODS as ['cash', 'upi', 'card', 'other']), amount: id, ref: text(60) })).max(20),
+  payments: z.array(z.object({ method: method, amount: id, ref: text(60) })).max(20),
   /** The total the cashier saw and collected. */
   expectedTotal: z.number().int().min(0),
 })
@@ -99,10 +103,10 @@ async function holdShift(tx: Tx): Promise<{ id: number } | undefined> {
   return (await tx.$queryRaw<{ id: number }[]>`SELECT id FROM "Shift" WHERE "closedAt" IS NULL FOR SHARE`)[0]
 }
 
-type Allow = { discount: boolean }
+type Allow = { discount: boolean; free: boolean }
 
 /** Create or update an order. Bill, KOT, payments, stock and print jobs are saved together or not at all. */
-export async function saveOrder(db: DB, input: unknown, who: Actor, allow: Allow = { discount: true }, now = Date.now()) {
+export async function saveOrder(db: DB, input: unknown, who: Actor, allow: Allow = { discount: true, free: true }, now = Date.now()) {
   const o = saveSchema.parse(input)
   const { version: _v, ...content } = o
   const hash = createHash('sha256').update(JSON.stringify(content)).digest('hex')
@@ -143,6 +147,10 @@ async function saveInTx(tx: Tx, o: SaveOrder, hash: string, who: Actor, allow: A
   if (d.problem) throw new AppError(409, 'DISCOUNT', `${d.problem}.`)
   if (!allow.discount && needsDiscountApproval(o.discount.kind, d.bill, subtotal, s.pos.cashierMaxDiscountBps))
     throw new AppError(403, 'APPROVAL_NEEDED', `Discounts above ${s.pos.cashierMaxDiscountBps / 100}% need a manager's PIN.`)
+  const wasFree = (i?: Item) => (i && (i.config as CartLine).free ? i.qty : 0)
+  if (!allow.free && lines.some((l) => l.r.line.free && l.r.line.qty > wasFree(l.old)))
+    throw new AppError(403, 'APPROVAL_NEEDED', "Complimentary items need a manager's PIN.")
+  const coupon = o.discount.kind === 'offer' ? await checkOffer(tx, o.discount.offerId!, o.discount.code ?? '', customer?.id ?? null, o.mode === 'bill') : ''
   const t = calcBill(lines.map((l) => ({ unit: l.r.unit, qty: l.r.line.qty, gstBps: l.r.gstBps })), d.bill + d.pointsDiscount, s.tax)
   if (t.total !== o.expectedTotal)
     throw new AppError(409, 'MENU_CHANGED', 'Prices changed since this screen was opened. Check the new total before collecting payment.')
@@ -152,6 +160,8 @@ async function saveInTx(tx: Tx, o: SaveOrder, hash: string, who: Actor, allow: A
   if (bill && !shift) throw new AppError(409, 'NO_SHIFT', 'Open the cash register before billing.')
   if (bill && o.payments.reduce((a, p) => a + p.amount, 0) !== t.total)
     throw new AppError(400, 'PAYMENTS', 'The payments do not add up to the bill total.')
+  const off = bill && o.payments.find((p) => !s.payments.some((m) => m.id === p.method && m.active))
+  if (off) throw new AppError(400, 'PAYMENTS', `${payLabel(s.payments, off.method)} is not accepted as a payment method. See Settings.`)
   if (o.type === 'delivery' && o.mode !== 'hold' && (!o.mobile || !o.address))
     throw new AppError(400, 'DELIVERY', 'A delivery needs a mobile number and an address.')
 
@@ -160,7 +170,7 @@ async function saveInTx(tx: Tx, o: SaveOrder, hash: string, who: Actor, allow: A
   const fields = {
     payloadHash: hash, status, type: o.type, tableName: o.type === 'dine_in' ? o.tableName : '',
     customerId: customer?.id ?? null, customerName: customer?.name ?? o.customerName, mobile: customer?.mobile ?? o.mobile, address: o.address, note: o.note,
-    subtotal, discountKind: o.discount.kind, discountValue: o.discount.value, offerId: o.discount.offerId, discountLabel: d.label,
+    subtotal, discountKind: o.discount.kind, discountValue: o.discount.value, offerId: o.discount.offerId, couponCode: coupon, discountLabel: d.label,
     billDiscount: d.bill, points: d.points, pointsDiscount: d.pointsDiscount, discount: t.discount,
     taxable: t.taxable, cgst: t.cgst, sgst: t.sgst, roundOff: t.roundOff, total: t.total, gstInclusive: s.tax.inclusive, taxGroups: t.groups,
   }
@@ -172,9 +182,14 @@ async function saveInTx(tx: Tx, o: SaveOrder, hash: string, who: Actor, allow: A
   const route = await router(tx, menu)
   const send = o.mode !== 'hold'
   const delta: KotLine[] = []
+  // Ingredients leave the stock with the ticket or with the bill, as set. Either way only what has not left yet.
+  const takeStock = bill || (send && s.pos.stockWhen === 'kitchen')
+  const used: Sold[] = []
+  const unused: Sold[] = []
   const kept = new Set(lines.map((l) => l.old?.id))
   for (const gone of (old?.items ?? []).filter((i) => !kept.has(i.id))) {
     if (gone.sentQty) delta.push(...kotLines(gone, -gone.sentQty, route))
+    if (gone.stockQty) unused.push({ ...toSold(gone), qty: gone.stockQty })
     await tx.orderItem.delete({ where: { id: gone.id } })
   }
   for (const [n, { r, old: was }] of lines.entries()) {
@@ -183,7 +198,10 @@ async function saveInTx(tx: Tx, o: SaveOrder, hash: string, who: Actor, allow: A
       productId: r.line.productId, categoryId: r.categoryId, categoryName: r.categoryName, name: r.name, config, size: r.size, mods: r.mods,
       parts: r.parts, note: r.line.note, qty: r.line.qty, basePrice: r.base, unitPrice: r.unit, lineTotal: r.unit * r.line.qty,
       gstBps: s.tax.enabled ? r.gstBps : 0, hsn: r.hsn, netTotal: t.nets[n], sentQty: send ? r.line.qty : (was?.sentQty ?? 0),
+      freeValue: r.freeValue, stockQty: takeStock ? r.line.qty : (was?.stockQty ?? 0),
     }
+    const stock = data.stockQty - (was?.stockQty ?? 0)
+    if (stock) (stock > 0 ? used : unused).push({ parts: r.parts, mods: r.mods, config: r.line, qty: Math.abs(stock) })
     if (was) await tx.orderItem.update({ where: { id: was.id }, data })
     else await tx.orderItem.create({ data: { ...data, orderId: order.id } })
     const change = r.line.qty - (was?.sentQty ?? 0)
@@ -197,6 +215,10 @@ async function saveInTx(tx: Tx, o: SaveOrder, hash: string, who: Actor, allow: A
       await audit(tx, who, 'kot.reduced', `Order ${order.orderNo}: ${delta.filter((l) => l.qty < 0).map((l) => `${-l.qty} x ${l.name}`).join(', ')} removed after KOT`, { orderId: order.id })
   }
 
+  const info = { businessDate: date, userName: who.name, orderId: order.id }
+  const cost = (await consume(tx, used, 'sale', info)) - (await consume(tx, unused, 'sale_return', info))
+  if (cost) await tx.order.update({ where: { id: order.id }, data: { cost: { increment: cost } } })
+
   if (bill) await confirm(tx, order, { lines: lines.map((l) => l.r), s, o, shiftId: shift!.id, who, now, date })
   return { id: order.id, duplicate: false }
 }
@@ -205,7 +227,7 @@ async function saveInTx(tx: Tx, o: SaveOrder, hash: string, who: Actor, allow: A
 function matchItems(cart: CartLine[], items: Item[], menu: Menu, s: Settings): { r: Resolved; old?: Item }[] {
   const used = new Set<number>()
   return cart.map((line) => {
-    const r = resolveLine(menu, line, { halfRule: s.pos.halfRule, defaultBps: s.tax.defaultBps })
+    const r = resolveLine(menu, line, { defaultBps: s.tax.defaultBps })
     if (typeof r === 'string') throw new AppError(409, 'MENU_CHANGED', `${r}. Change or remove it and try again.`)
     const key = configKey(line)
     const old = items.find((i) => i.id === line.itemId && !used.has(i.id) && configKey(i.config as CartLine) === key)
@@ -229,9 +251,6 @@ async function confirm(tx: Tx, order: Prisma.OrderModel, c: Confirm) {
   const { s, o, now, date } = c
   const fy = financialYear(localDate(now), s.numbering.yearStartMonth)
   const invoiceNo = `${s.numbering.invoicePrefix}/${fy}/${String(await nextNumber(tx, `invoice:${fy}`)).padStart(6, '0')}`
-  const cost = await consume(tx, c.lines.map((r) => ({ parts: r.parts, mods: r.mods, config: r.line, qty: r.line.qty })), 'sale', {
-    businessDate: date, userName: c.who.name, orderId: order.id,
-  })
   await tx.payment.createMany({ data: o.payments.map((p) => ({ ...p, orderId: order.id, shiftId: c.shiftId, at: new Date(now) })) })
   let pointsEarned = 0
   if (order.customerId && s.loyalty.enabled) {
@@ -241,12 +260,34 @@ async function confirm(tx: Tx, order: Prisma.OrderModel, c: Confirm) {
   }
   await tx.order.update({
     where: { id: order.id },
-    data: { status: 'confirmed', invoiceNo, invoiceDate: date, confirmedAt: new Date(now), shop: s.shop, shiftId: c.shiftId, cost, pointsEarned, userId: c.who.id!, userName: c.who.name },
+    data: { status: 'confirmed', invoiceNo, invoiceDate: date, confirmedAt: new Date(now), shop: s.shop, shiftId: c.shiftId, pointsEarned, userId: c.who.id!, userName: c.who.name },
   })
   if (order.billDiscount && (o.discount.kind === 'percent' || o.discount.kind === 'flat'))
     await audit(tx, c.who, 'bill.discount', `Order ${order.orderNo}: ${order.discountLabel} of ${rupees(order.billDiscount)}`, { orderId: order.id })
+  const free = c.lines.filter((l) => l.freeValue)
+  if (free.length)
+    await audit(tx, c.who, 'bill.free', `Order ${order.orderNo}: complimentary ${free.map((l) => `${l.line.qty} x ${l.name}`).join(', ')}, worth ${rupees(free.reduce((a, l) => a + l.freeValue * l.line.qty, 0))}`, { orderId: order.id })
   const printer = s.receipt.autoPrint ? await receiptPrinter(tx) : null
   if (printer) await enqueue(tx, { kind: 'receipt', printerId: printer.id, orderId: order.id, dedupeKey: `receipt:${order.id}` })
+}
+
+/** Usage limits and codes. A paid bill holds the offer until it is saved, so the last use cannot be given twice. */
+async function checkOffer(tx: Tx, offerId: number, code: string, customerId: number | null, bill: boolean): Promise<string> {
+  if (bill) await tx.$queryRaw`SELECT id FROM "Offer" WHERE id = ${offerId} FOR UPDATE`
+  const o = await tx.offer.findUniqueOrThrow({ where: { id: offerId } })
+  if (o.code && o.code !== code.toUpperCase()) throw new AppError(409, 'DISCOUNT', 'This coupon code is not right.')
+  const problem = await offerUsedUp(tx, o, customerId)
+  if (problem) throw new AppError(409, 'DISCOUNT', problem)
+  return o.code ?? ''
+}
+export async function offerUsedUp(tx: Tx, o: { id: number; maxUses: number | null; maxPerCustomer: number | null }, customerId: number | null): Promise<string | null> {
+  const uses = (customer?: number) => tx.order.count({ where: { offerId: o.id, status: 'confirmed', customerId: customer } })
+  if (o.maxUses !== null && (await uses()) >= o.maxUses) return 'This offer has been used up.'
+  if (o.maxPerCustomer !== null) {
+    if (!customerId) return 'Add the customer first: this offer is limited per customer.'
+    if ((await uses(customerId)) >= o.maxPerCustomer) return 'This customer has already used this offer.'
+  }
+  return null
 }
 
 async function movePoints(tx: Tx, customerId: number, points: number, reason: string, orderId: number) {
@@ -275,24 +316,23 @@ export async function cancelOrder(db: DB, input: unknown, who: Actor, approvedBy
     if (!order) throw new AppError(404, 'NOT_FOUND', 'Order not found.')
     if (order.status === 'cancelled') throw new AppError(409, 'ALREADY_CANCELLED', 'This order is already cancelled.')
     if (order.status !== 'held' && !mayCancelBill) throw new AppError(403, 'APPROVAL_NEEDED', "Cancelling needs a manager's PIN.")
+    const s = await getSettings(tx)
+    const info = { businessDate: businessDate(now, s.numbering.dayStartHour), userName: who.name, orderId: order.id }
     if (order.status === 'confirmed') {
       if (order.shift?.closedAt) throw new AppError(409, 'USE_REFUND', 'The shift for this bill is closed. Refund it instead.')
       if (order.refunded) throw new AppError(409, 'USE_REFUND', 'Part of this bill is already refunded. Refund the rest instead.')
       if (c.restock)
-        await consume(tx, order.items.map(toSold), 'sale_return', {
-          businessDate: businessDate(now, (await getSettings(tx)).numbering.dayStartHour), userName: who.name, orderId: order.id, note: 'Bill cancelled',
-        })
+        await consume(tx, order.items.map(toSold), 'sale_return', { ...info, note: 'Bill cancelled' })
       if (order.customerId) {
         await takeBackPoints(tx, order.customerId, order.pointsEarned, `Cancelled ${order.invoiceNo}`, order.id)
         await movePoints(tx, order.customerId, order.points, `Returned from ${order.invoiceNo}`, order.id)
       }
     }
-    if (order.status === 'open' && !c.restock) {
+    if (order.status === 'open') {
+      const note = `Order ${order.orderNo} cancelled`
+      await consume(tx, order.items.map((i) => ({ ...toSold(i), qty: i.stockQty })), 'sale_return', { ...info, note })
       // The kitchen made it but nobody pays: the ingredients are gone all the same.
-      const made = order.items.filter((i) => i.sentQty).map((i) => ({ ...toSold(i), qty: i.sentQty }))
-      await consume(tx, made, 'wastage', {
-        businessDate: businessDate(now, (await getSettings(tx)).numbering.dayStartHour), userName: who.name, orderId: order.id, note: `Order ${order.orderNo} cancelled`,
-      })
+      if (!c.restock) await consume(tx, order.items.map((i) => ({ ...toSold(i), qty: i.sentQty })), 'wastage', { ...info, note })
     }
     await tx.order.update({
       where: { id: order.id },
@@ -307,6 +347,10 @@ export async function cancelOrder(db: DB, input: unknown, who: Actor, approvedBy
     const route = await router(tx, await getMenu(tx, true))
     const lines = order.items.filter((i) => i.sentQty).flatMap((i) => kotLines(i, -i.sentQty, route)).filter((l) => told.has(l.printerId))
     if (lines.length) await sendKot(tx, { ...order, note: c.reason }, lines, 'cancel')
+    if (order.status === 'confirmed' && s.cancelSlip.autoPrint) {
+      const printer = await receiptPrinter(tx)
+      if (printer) await enqueue(tx, { kind: 'cancel', printerId: printer.id, orderId: order.id, dedupeKey: `cancel:${order.id}` })
+    }
     await audit(tx, who, order.invoiceNo ? 'bill.cancel' : 'order.cancel', `Order ${order.orderNo} (${rupees(order.total)}) cancelled: ${c.reason}`, {
       orderId: order.id, detail: { approvedBy, stockReturned: c.restock },
     })
@@ -314,13 +358,13 @@ export async function cancelOrder(db: DB, input: unknown, who: Actor, approvedBy
   return getOrder(db, c.orderId)
 }
 
-const toSold = (i: Item) => ({ parts: i.parts as Part[], mods: i.mods as Mod[], config: i.config as CartLine, qty: i.qty })
+const toSold = (i: Item): Sold => ({ parts: i.parts as Part[], mods: i.mods as Mod[], config: i.config as CartLine, qty: i.qty })
 
 export const refundSchema = z.object({
   clientRef: refSchema,
   orderId: id,
   items: z.array(z.object({ itemId: id, qty: z.number().int().min(1).max(99) })).min(1, 'Choose what to refund'),
-  method: z.enum(PAY_METHODS as ['cash', 'upi', 'card', 'other']),
+  method: method,
   reason: text(140).min(3, 'Give a reason'),
   restock: z.boolean(),
 })
@@ -368,6 +412,7 @@ export async function refundOrder(db: DB, input: unknown, who: Actor, approvedBy
 
     const s = await getSettings(tx)
     const date = businessDate(now, s.numbering.dayStartHour)
+    if (!s.payments.some((m) => m.id === r.method)) throw new AppError(400, 'PAYMENTS', 'Unknown payment method.')
     const fy = financialYear(localDate(now), s.numbering.yearStartMonth)
     const number = `${s.numbering.refundPrefix}/${fy}/${String(await nextNumber(tx, `refund:${fy}`)).padStart(6, '0')}`
     const cost = r.restock
@@ -385,10 +430,17 @@ export async function refundOrder(db: DB, input: unknown, who: Actor, approvedBy
     if (order.customerId && order.pointsEarned)
       await takeBackPoints(tx, order.customerId, Math.floor((order.pointsEarned * amount) / order.total), `Refund ${number}`, order.id)
     await audit(tx, who, 'bill.refund', `Order ${order.orderNo}: ${rupees(amount)} refunded (${number}): ${r.reason}`, { orderId: order.id, detail: { approvedBy, stockReturned: r.restock } })
-    const printer = await receiptPrinter(tx)
+    const printer = s.refundSlip.autoPrint ? await receiptPrinter(tx) : null
     if (printer) await enqueue(tx, { kind: 'refund', printerId: printer.id, orderId: order.id, payload: { refundId: refund.id }, dedupeKey: `refund:${refund.id}` })
   })
   return getOrder(db, r.orderId)
+}
+
+const NO_DISCOUNT = { discountKind: 'none', discountValue: 0, offerId: null, couponCode: '', discountLabel: '', billDiscount: 0, points: 0, pointsDiscount: 0, payloadHash: '' }
+/** Totals of an unpaid order whose items were moved around. */
+function totals(items: Item[], s: Settings) {
+  const t = calcBill(items.map((i) => ({ unit: i.unitPrice, qty: i.qty, gstBps: i.gstBps })), 0, s.tax)
+  return { nets: t.nets, fields: { subtotal: t.subtotal, discount: 0, taxable: t.taxable, cgst: t.cgst, sgst: t.sgst, roundOff: t.roundOff, total: t.total, taxGroups: t.groups } }
 }
 
 export const splitSchema = z.object({
@@ -417,28 +469,23 @@ export async function splitOrder(db: DB, input: unknown, who: Actor, now = Date.
       const qty = move.get(i.id) ?? 0
       if (qty > i.qty) throw new AppError(409, 'SPLIT_QTY', 'There are not that many to move.')
       const sent = Math.min(qty, i.sentQty)
-      if (qty < i.qty) stay.push({ ...i, qty: i.qty - qty, sentQty: i.sentQty - sent })
-      if (qty) go.push({ ...i, qty, sentQty: sent })
+      if (qty < i.qty) stay.push({ ...i, qty: i.qty - qty, sentQty: i.sentQty - sent, stockQty: i.stockQty - Math.min(qty, i.stockQty) })
+      if (qty) go.push({ ...i, qty, sentQty: sent, stockQty: Math.min(qty, i.stockQty) })
     }
     if (!stay.length || !go.length) throw new AppError(409, 'SPLIT_ALL', 'Leave at least one item on each bill.')
 
     const { id: _, clientRef: __, orderNo: ___, orderSeq: ____, businessDate: _____, items: ______, taxGroups: _______, shop: ________, ...common } = order
-    const clean = { discountKind: 'none', discountValue: 0, offerId: null, discountLabel: '', billDiscount: 0, points: 0, pointsDiscount: 0, payloadHash: '' }
-    const totals = (items: Item[]) => {
-      const t = calcBill(items.map((i) => ({ unit: i.unitPrice, qty: i.qty, gstBps: i.gstBps })), 0, s.tax)
-      return { nets: t.nets, fields: { subtotal: t.subtotal, discount: 0, taxable: t.taxable, cgst: t.cgst, sgst: t.sgst, roundOff: t.roundOff, total: t.total, taxGroups: t.groups } }
-    }
-    const a = totals(stay)
-    const b = totals(go)
+    const a = totals(stay, s)
+    const b = totals(go, s)
     const created = await createNumbered(
       tx,
-      { ...common, ...clean, ...b.fields, shop: undefined, clientRef: x.clientRef, version: 1, splitFromId: order.id, userId: who.id!, userName: who.name },
+      { ...common, ...NO_DISCOUNT, ...b.fields, cost: 0, shop: undefined, clientRef: x.clientRef, version: 1, splitFromId: order.id, userId: who.id!, userName: who.name },
       businessDate(now, s.numbering.dayStartHour), s, now,
     )
-    await tx.order.update({ where: { id: order.id }, data: { ...clean, ...a.fields, version: { increment: 1 } } })
+    await tx.order.update({ where: { id: order.id }, data: { ...NO_DISCOUNT, ...a.fields, version: { increment: 1 } } })
     for (const i of order.items) if (!stay.some((k) => k.id === i.id)) await tx.orderItem.delete({ where: { id: i.id } })
     for (const [n, i] of stay.entries())
-      await tx.orderItem.update({ where: { id: i.id }, data: { qty: i.qty, sentQty: i.sentQty, lineTotal: i.unitPrice * i.qty, netTotal: a.nets[n] } })
+      await tx.orderItem.update({ where: { id: i.id }, data: { qty: i.qty, sentQty: i.sentQty, stockQty: i.stockQty, lineTotal: i.unitPrice * i.qty, netTotal: a.nets[n] } })
     await tx.orderItem.createMany({
       data: go.map(({ id: _, ...i }, n) => ({
         ...i, orderId: created.id, lineTotal: i.unitPrice * i.qty, netTotal: b.nets[n],
@@ -451,6 +498,56 @@ export async function splitOrder(db: DB, input: unknown, who: Actor, now = Date.
   return { first: await getOrder(db, x.orderId), second: await getOrder(db, newId) }
 }
 
+export const mergeSchema = z.object({ orderId: id, version: z.number().int(), otherId: id }).refine((m) => m.orderId !== m.otherId, 'Choose another order')
+
+/** Move everything from one unpaid order to another, so they are paid as one bill. The emptied order is closed. */
+export async function mergeOrders(db: DB, input: unknown, who: Actor, now = Date.now()) {
+  const m = mergeSchema.parse(input)
+  await inTx(db, async (tx) => {
+    // Always the lower number first, so two people joining the same orders cannot block each other.
+    await tx.$queryRaw`SELECT id FROM "Order" WHERE id IN (${m.orderId}, ${m.otherId}) ORDER BY id FOR UPDATE`
+    const both = await tx.order.findMany({ where: { id: { in: [m.orderId, m.otherId] } }, include: itemInclude })
+    const order = both.find((o) => o.id === m.orderId)
+    const other = both.find((o) => o.id === m.otherId)
+    if (order && other?.mergedIntoId === order.id) return // the button was pressed twice
+    if (!order || !other || both.some((o) => o.status !== 'held' && o.status !== 'open')) throw new AppError(409, 'NOT_OPEN', 'Only unpaid orders can be joined.')
+    if (order.version !== m.version) throw new AppError(409, 'CHANGED_ELSEWHERE', 'This order was changed on another screen. Open it again.')
+    const s = await getSettings(tx)
+    const items = [...order.items, ...other.items]
+    const t = totals(items, s)
+    const sent = other.items.filter((i) => i.sentQty)
+    const steps = ['queued', 'preparing', 'ready', 'completed'] as const
+    await tx.orderItem.updateMany({ where: { orderId: other.id }, data: { orderId: order.id } })
+    for (const [n, i] of items.entries()) if (i.netTotal !== t.nets[n]) await tx.orderItem.update({ where: { id: i.id }, data: { netTotal: t.nets[n] } })
+    await tx.order.update({
+      where: { id: order.id },
+      data: {
+        ...NO_DISCOUNT, ...t.fields, version: { increment: 1 }, cost: { increment: other.cost },
+        status: both.some((o) => o.status === 'open') ? 'open' : 'held',
+        kitchenStatus: steps.find((k) => both.some((o) => o.kitchenStatus === k)) ?? 'none',
+        note: [order.note, other.note].filter(Boolean).join('; ').slice(0, 200),
+        ...(!order.customerId && other.customerId && { customerId: other.customerId, customerName: other.customerName, mobile: other.mobile, address: order.address || other.address }),
+      },
+    })
+    await tx.order.update({
+      where: { id: other.id },
+      data: {
+        ...NO_DISCOUNT, ...totals([], s).fields, cost: 0, status: 'cancelled', mergedIntoId: order.id, version: { increment: 1 },
+        cancelledAt: new Date(now), cancelReason: `Joined with order ${order.orderNo}`, cancelledBy: who.name,
+      },
+    })
+    if (sent.length) {
+      // The kitchen holds tickets with the old number.
+      const route = await router(tx, await getMenu(tx, true))
+      const told = new Set(sent.flatMap((i) => kotLines(i, i.sentQty, route)).map((l) => l.printerId))
+      const name = `Order ${other.orderNo} is now part of order ${order.orderNo}`
+      await sendKot(tx, order, [...told].map((printerId) => ({ qty: 0, name, size: '', mods: [], parts: [], note: '', amount: 0, printerId })), 'change')
+    }
+    await audit(tx, who, 'order.merge', `Order ${other.orderNo} joined with order ${order.orderNo}`, { orderId: order.id })
+  })
+  return getOrder(db, m.orderId)
+}
+
 const full = { ...itemInclude, payments: { orderBy: { id: 'asc' } }, refunds: { orderBy: { id: 'asc' } }, customer: true, shift: true } satisfies Prisma.OrderInclude
 
 export async function getOrder(db: Tx, orderId: number): Promise<OrderDTO> {
@@ -460,18 +557,18 @@ export async function getOrder(db: Tx, orderId: number): Promise<OrderDTO> {
   return {
     ...pick(o, ['id', 'clientRef', 'version', 'orderNo', 'businessDate', 'type', 'status', 'kitchenStatus', 'tableName', 'customerName', 'mobile', 'address', 'note',
       'subtotal', 'discountLabel', 'billDiscount', 'points', 'pointsDiscount', 'discount', 'taxable', 'cgst', 'sgst', 'roundOff', 'total', 'gstInclusive',
-      'invoiceNo', 'pointsEarned', 'refunded', 'userName', 'cancelReason', 'cancelledBy']),
-    discountChoice: { kind: o.discountKind as 'none', value: o.discountValue, offerId: o.offerId },
+      'invoiceNo', 'pointsEarned', 'refunded', 'userName', 'cancelReason', 'cancelledBy', 'couponCode', 'mergedIntoId']),
+    discountChoice: { kind: o.discountKind as 'none', value: o.discountValue, offerId: o.offerId, ...(o.couponCode && { code: o.couponCode }) },
     taxGroups: o.taxGroups as TaxGroup[],
     shop: o.shop as OrderDTO['shop'],
-    customer: o.customer && pick(o.customer, ['id', 'name', 'mobile', 'points', 'discountBps', 'gstin']),
+    customer: o.customer && pick(o.customer, ['id', 'name', 'mobile', 'points', 'discountBps', 'gstin', 'birthday']),
     createdAt: o.createdAt.toISOString(),
     createdWhen: formatWhen(o.createdAt),
     confirmedWhen: when(o.confirmedAt),
     cancelledWhen: when(o.cancelledAt),
     shiftOpen: !!o.shift && !o.shift.closedAt,
     items: o.items.map((i) => ({
-      ...pick(i, ['id', 'productId', 'name', 'size', 'note', 'qty', 'sentQty', 'unitPrice', 'lineTotal', 'gstBps', 'hsn', 'netTotal', 'refundedQty']),
+      ...pick(i, ['id', 'productId', 'name', 'size', 'note', 'qty', 'sentQty', 'unitPrice', 'freeValue', 'lineTotal', 'gstBps', 'hsn', 'netTotal', 'refundedQty']),
       config: i.config as CartLine, mods: i.mods as Mod[], parts: i.parts as Part[],
     })),
     payments: o.payments.map((p) => pick(p, ['method', 'amount', 'ref'])),
@@ -516,7 +613,7 @@ export async function listOrders(db: DB, input: unknown, limit = 50) {
   return {
     more: rows.length > limit,
     orders: rows.slice(0, limit).map((o) => ({
-      ...pick(o, ['id', 'orderNo', 'invoiceNo', 'type', 'status', 'kitchenStatus', 'tableName', 'customerName', 'mobile', 'total', 'refunded', 'userName']),
+      ...pick(o, ['id', 'orderNo', 'invoiceNo', 'type', 'status', 'kitchenStatus', 'tableName', 'customerName', 'mobile', 'total', 'refunded', 'userName', 'mergedIntoId']),
       when: formatWhen(o.confirmedAt ?? o.createdAt),
       minutes: Math.floor((Date.now() - o.createdAt.getTime()) / 60000),
       paidBy: [...new Set(o.payments.map((p) => p.method))],

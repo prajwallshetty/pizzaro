@@ -6,7 +6,7 @@ import type { KotLine } from '../../types'
 import { approver, type SessionUser } from '../auth'
 import { audit, inTx, type DB } from '../db'
 import { acknowledgeJob, jobsForOrder, printStatus, requestPrint, retryJob } from '../jobs'
-import { cancelOrder, cancelSchema, getOrder, listOrders, listSchema, refundOrder, refundSchema, saveOrder, saveSchema, splitOrder, splitSchema } from '../orders'
+import { cancelOrder, cancelSchema, getOrder, listOrders, listSchema, mergeOrders, mergeSchema, offerUsedUp, refundOrder, refundSchema, saveOrder, saveSchema, splitOrder, splitSchema } from '../orders'
 import { command, query } from './define'
 
 const id = z.number().int().positive()
@@ -14,7 +14,7 @@ const byId = z.object({ id })
 /** A manager's PIN typed on the cashier's screen to allow one action. */
 const pin = z.string().max(12).optional()
 
-const need = async (db: DB, user: SessionUser, perm: 'bill.cancel' | 'bill.refund', p: string | undefined) => {
+const need = async (db: DB, user: SessionUser, perm: 'bill.cancel' | 'bill.refund' | 'bill.free', p: string | undefined) => {
   const by = await approver(db, user, perm, p)
   if (!by) throw new AppError(403, 'APPROVAL_NEEDED', "This needs a manager's PIN.")
   return by
@@ -23,8 +23,10 @@ const need = async (db: DB, user: SessionUser, perm: 'bill.cancel' | 'bill.refun
 export const sales = {
   'orders.save': command('pos', saveSchema.and(z.object({ pin })), async ({ db, input: { pin: p, ...o }, user, now }) => {
     const by = await approver(db, user, 'discount.any', p)
-    const r = await saveOrder(db, o, user, { discount: !!by }, now)
-    if (p && by && by.id !== user.id) await audit(db, user, 'discount.approved', `Order ${r.order.orderNo}: discount approved by ${by.name}`, { orderId: r.order.id })
+    const byFree = o.lines.some((l) => l.free) ? await approver(db, user, 'bill.free', p) : null
+    const r = await saveOrder(db, o, user, { discount: !!by, free: !!byFree }, now)
+    const helper = [by, byFree].find((x) => x && x.id !== user.id)
+    if (p && helper) await audit(db, user, 'bill.approved', `Order ${r.order.orderNo}: approved by ${helper.name}`, { orderId: r.order.id })
     return r
   }),
   'orders.get': query('pos', byId, async ({ db, input }) => getOrder(db, input.id)),
@@ -49,12 +51,21 @@ export const sales = {
     refundOrder(db, r, user, (await need(db, user, 'bill.refund', p)).name, now),
   ),
   'orders.split': command('pos', splitSchema, async ({ db, input, user, now }) => splitOrder(db, input, user, now)),
+  'orders.merge': command('pos', mergeSchema, async ({ db, input, user, now }) => mergeOrders(db, input, user, now)),
+  /** Look up what a customer's coupon is for. The rules are checked again when the bill is saved. */
+  'coupons.find': query('pos', z.object({ code: z.string().trim().min(1, 'Enter the code').max(20), customerId: id.nullable() }), async ({ db, input }) => {
+    const offer = await db.offer.findFirst({ where: { code: input.code.toUpperCase(), active: true } })
+    if (!offer) throw new AppError(404, 'NOT_FOUND', 'There is no coupon with this code.')
+    const problem = await offerUsedUp(db, offer, input.customerId)
+    if (problem) throw new AppError(409, 'DISCOUNT', problem)
+    return { offerId: offer.id, code: offer.code!, name: offer.name }
+  }),
   'orders.print': command(
     'pos',
-    z.discriminatedUnion('kind', [z.object({ kind: z.literal('receipt'), orderId: id }), z.object({ kind: z.literal('kot'), orderId: id, kotId: id.optional() }), z.object({ kind: z.literal('refund'), orderId: id, refundId: id })]),
+    z.discriminatedUnion('kind', [z.object({ kind: z.literal('receipt'), orderId: id }), z.object({ kind: z.literal('cancel'), orderId: id }), z.object({ kind: z.literal('kot'), orderId: id, kotId: id.optional() }), z.object({ kind: z.literal('refund'), orderId: id, refundId: id })]),
     async ({ db, input: { orderId, ...what }, user }) => {
       const result = await requestPrint(db, orderId, what)
-      if (result === 'queued') await audit(db, user, 'print', `${{ receipt: 'Customer bill', kot: 'KOT', refund: 'Refund slip' }[what.kind]} printed by hand`, { orderId })
+      if (result === 'queued') await audit(db, user, 'print', `${{ receipt: 'Customer bill', cancel: 'Cancellation slip', kot: 'KOT', refund: 'Refund receipt' }[what.kind]} printed by hand`, { orderId })
       return { result }
     },
   ),
@@ -105,11 +116,12 @@ export const sales = {
     z.object({
       id: id.nullable(), name: z.string().trim().min(1, 'Enter a name').max(60), mobile: z.string().trim().regex(/^\+?\d{10,14}$/, 'Enter a 10-digit mobile number'),
       address: z.string().trim().max(200), gstin: z.string().trim().max(15), note: z.string().trim().max(200), discountBps: z.number().int().min(0).max(10000),
+      birthday: z.string().regex(/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, 'Choose the day and month of the birthday').nullable(),
     }),
     async ({ db, input: { id: cid, ...data }, user }) => {
       const old = cid ? await db.customer.findUnique({ where: { id: cid } }) : null
       // A standing discount applies without any further approval, so only managers set it.
-      if (!can(user.role, 'customers.edit') && data.discountBps !== (old?.discountBps ?? 0)) throw new AppError(403, 'FORBIDDEN', 'Only a manager can set a standing discount.')
+      if (!can(user, 'customers.edit') && data.discountBps !== (old?.discountBps ?? 0)) throw new AppError(403, 'FORBIDDEN', 'Only a manager can set a standing discount.')
       const taken = await db.customer.findUnique({ where: { mobile: data.mobile } })
       if (taken && taken.id !== cid) throw new AppError(409, 'TAKEN', `${data.mobile} already belongs to ${taken.name}.`)
       return inTx(db, async (tx) => {

@@ -1,4 +1,4 @@
-// Put a backup into an empty database: npm run restore -- data/backups/pizzapos-2026-12-30.json.gz
+// Put a backup into an empty database: npm run restore -- data/backups/pizzaro-2026-12-30.json.gz
 // Uses DATABASE_URL, or a new built-in database in POS_DATA_DIR.
 import fs from 'node:fs'
 import { restoreFrom } from '../lib/server/backup'

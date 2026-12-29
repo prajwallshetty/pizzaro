@@ -26,6 +26,10 @@ export async function getSettings(db: Tx): Promise<Settings> {
   return withDefaults((await db.setting.findUnique({ where: { id: 'settings' } }))?.value)
 }
 
+/** The shop's own logo as black and white dots for the bill printer, made by the browser when it is uploaded. */
+export type LogoDots = { width: number; height: number; bits: string }
+export const getLogo = async (db: Tx) => ((await db.setting.findUnique({ where: { id: 'logo' } }))?.value ?? null) as LogoDots | null
+
 /** Next number in a sequence. The row stays locked until the transaction ends, so there are no gaps or repeats. */
 export async function nextNumber(tx: Tx, id: string): Promise<number> {
   const [row] = await tx.$queryRaw<{ value: number }[]>`

@@ -21,7 +21,7 @@ export async function reportToExcel(r: Report & { title: string }): Promise<Buff
   return writeExcel([{ data: rows, sheet: r.title.slice(0, 31), columns: r.columns.map((c) => ({ width: c.type ? 14 : 24 })), stickyRowsCount: 1 }]).toBuffer()
 }
 
-const PRODUCT = ['ID', 'Category', 'Subcategory', 'Product', 'Code', 'Veg', 'GST %', 'HSN', 'Available', 'Price']
+const PRODUCT = ['ID', 'Category', 'Subcategory', 'Product', 'Description', 'Code', 'Veg', 'GST %', 'HSN', 'Available', 'Price']
 const EXTRA = ['ID', 'Group', 'Extra', 'Veg', 'Available', 'Price']
 const yes = (b: boolean) => (b ? 'Yes' : 'No')
 
@@ -33,12 +33,12 @@ export async function menuToExcel(db: Tx): Promise<Buffer> {
     const c = menu.categories.find((x) => x.id === p.categoryId)
     const parent = menu.categories.find((x) => x.id === c?.parentId)
     return [
-      cell(p.id), cell(parent?.name ?? c?.name), cell(parent ? c?.name : ''), cell(p.name), cell(p.code), cell(yes(p.isVeg)), cell(p.gstBps === null ? null : p.gstBps / 100),
+      cell(p.id), cell(parent?.name ?? c?.name), cell(parent ? c?.name : ''), cell(p.name), cell(p.description), cell(p.code), cell(yes(p.isVeg)), cell(p.gstBps === null ? null : p.gstBps / 100),
       cell(p.hsn), cell(yes(p.available)), cell(p.price === null ? null : p.price / 100, '0.00'), ...bySize(p.prices),
     ]
   })
   const extras: XRow[] = menu.groups.flatMap((g) => g.modifiers.map((m) => [cell(m.id), cell(g.name), cell(m.name), cell(yes(m.isVeg)), cell(yes(m.available)), cell(m.price / 100, '0.00'), ...bySize(m.prices)]))
-  const width = (names: string[]) => names.map((x) => ({ width: ['Product', 'Extra', 'Category', 'Subcategory', 'Group'].includes(x) ? 26 : 12 }))
+  const width = (names: string[]) => names.map((x) => ({ width: ['Product', 'Description', 'Extra', 'Category', 'Subcategory', 'Group'].includes(x) ? 26 : 12 }))
   const names = sizes.map((s) => s.name)
   return writeExcel([
     { sheet: 'Products', data: [head([...PRODUCT, ...names]), ...products], columns: width([...PRODUCT, ...names]), stickyRowsCount: 1 },
@@ -140,14 +140,14 @@ export async function importMenu(tx: Tx, file: Buffer): Promise<ImportResult> {
     const single = money(r.get('Price'), r.where)
     const prices = sizePrices(r, p.sizeNames)
     if (single === null && !prices.length) problems.push(`${r.where}: ${name} has no price`)
-    if (single !== null && prices.length) problems.push(`${r.where}: ${name} has both a single price and size prices`)
+    if (single !== null && prices.length) problems.push(`${r.where}: ${name} has both a single price and prices per variant`)
     const gst = r.get('GST %')
     if (gst && !(Number(gst) >= 0 && Number(gst) <= 40)) problems.push(`${r.where}: "${gst}" is not a GST rate`)
     const code = r.get('Code') || null
     if (code && menu.products.some((y) => y.code && same(y.code, code) && y.id !== old?.id)) problems.push(`${r.where}: code ${code} is already used`)
     if (problems.length) continue
     const data = {
-      categoryId, name: name.slice(0, 60), code, hsn: r.get('HSN') || null, price: prices.length ? null : single, gstBps: gst ? Math.round(Number(gst) * 100) : null,
+      categoryId, name: name.slice(0, 60), description: r.get('Description').slice(0, 200) || (old?.description ?? ''), code, hsn: r.get('HSN') || null, price: prices.length ? null : single, gstBps: gst ? Math.round(Number(gst) * 100) : null,
       isVeg: bool(r.get('Veg'), r.where, old?.isVeg ?? true), available: bool(r.get('Available'), r.where, old?.available ?? true), active: true,
     }
     if (old) await tx.productPrice.deleteMany({ where: { productId: old.id } })

@@ -20,7 +20,8 @@ export async function getMenu(db: Tx, all = false): Promise<Menu> {
   return {
     sizes,
     categories,
-    offers,
+    // The till only learns that a code is needed; the server checks it.
+    offers: offers.map(({ code, maxUses: _, maxPerCustomer: __, ...o }) => ({ ...o, hasCode: !!code })),
     products: products.map(({ prices, groups: g, slots, ...p }) => ({
       ...p,
       prices: priceMap(prices),

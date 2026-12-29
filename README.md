@@ -1,8 +1,8 @@
-<img src="public/brand/logo.png" alt="Pizzaro" width="260">
+<img src="public/brand/logo.png" alt="PIZZARO" width="260">
 
-# PizzaPOS
+# PIZZARO POS
 
-A complete point of sale for a pizza shop: billing, kitchen tickets (KOT), menu, stock, customers, cash register, staff and reports. It runs on a computer in the shop and keeps working without internet.
+A point of sale for any restaurant, café or food shop: billing, kitchen tickets (KOT), menu, stock, customers, cash register, expenses, staff and reports. The menu starts empty and is entirely yours. It runs on a computer in the shop and keeps working without internet.
 
 Payments happen outside the program, on the shop's own QR stand or card machine. The cashier confirms how much was paid and how. There is no payment gateway.
 
@@ -16,7 +16,7 @@ npm run build
 npm start
 ```
 
-Open <http://localhost:3000>. The first visit asks for the shop details and creates the admin. No sample sales or customers exist; an example menu is loaded only if you ask for it.
+Open <http://localhost:3000>. The first visit asks for the restaurant's details and creates the super admin. There is no sample data.
 
 Then, in this order:
 
@@ -53,17 +53,22 @@ Environment variables, or lines in a `.env` file in this folder.
 | `F2` / `F4` | Hold this order and start a new one |
 | `F6` | Unpaid orders |
 | `F8` | Send to the kitchen before payment (dine-in) |
-| `F9` | Pay; then `1` cash, `2` UPI, `3` card, `4` other, `Enter` to confirm |
+| `F9` | Pay; then `1` cash, `2` UPI, `3` card and so on, `Enter` to confirm |
 
 - **Takeaway**: add items, pay, done. The KOT prints when the bill is confirmed.
 - **Dine-in**: send to the kitchen, add or change items later, pay at the end. Only the changes print, as a CHANGE ticket.
+- **Join**: open one order, then *Unpaid orders*, *Join*, to pay two tables as one bill.
+- **Coupons** are typed in under *Discount*. **Complimentary** items are made and served but cost nothing.
 - **Split**: by items into two bills (*Split*), or by amount, people or method while paying.
 - **After a bill is confirmed it cannot be edited.** A manager can cancel it while the shift is open, or refund all or part of it at any time.
 - **Discounts** above the cashier limit, cancellations and refunds ask for a manager's PIN. Everything lands in the activity log.
 
+These are the usual permissions; a super admin can change them.
+
 | Role | Can use |
 | --- | --- |
-| Admin | Everything |
+| Super admin | Everything, and decides what the other roles may do (Settings, *Permissions*) |
+| Owner | Everything else |
 | Manager | Everything except settings and staff accounts |
 | Cashier | Billing, orders, kitchen screen, customers, register, expenses, sold-out marks |
 | Kitchen staff | Kitchen screen, sold-out marks |
@@ -96,9 +101,9 @@ The program never repeats a ticket by itself when the kitchen might already have
 
 ## Backups
 
-Every hour a full copy is written to `data/backups`, one file per day, for 30 days. **These are on the same disk**: also copy that folder to a USB stick or cloud folder.
+Every hour a full copy is written to `data/backups`, one file per day, for 30 days (Settings, *System and backup*). **These are on the same disk**: set a second folder there, on a USB drive or one that a cloud drive copies.
 
-To restore, stop the program, move the folder `data/pg` away and run `npm run restore -- data/backups/pizzapos-2026-12-30.json.gz`.
+To restore, stop the program, move the folder `data/pg` away and run `npm run restore -- data/backups/pizzaro-2026-12-30.json.gz`.
 
 Forgotten PIN: `npm run reset-pin -- "Name" 1234` on the shop computer.
 
@@ -106,11 +111,15 @@ Forgotten PIN: `npm run reset-pin -- "Name" 1234` on the shop computer.
 
 The shop computer can send every change to a PostgreSQL database in the cloud. Billing never waits for it: without internet, changes queue up and go out later. The cloud copy only shows data; nothing can be changed there.
 
-1. Create a PostgreSQL 15+ database with any provider and set `CLOUD_DATABASE_URL` on the shop computer. Include `?sslmode=require` so the connection is encrypted.
+1. Create a PostgreSQL 15+ database with any provider and set `CLOUD_DATABASE_URL` on the shop computer. Every outlet needs its own database: the program refuses one that belongs to another. Include `?sslmode=require` so the connection is encrypted.
 2. Run this same program on a server with `DATABASE_URL` set to that database, `POS_CLOUD_VIEW=1`, and `POS_CLOUD_KEY` set to a long random text. Put it behind HTTPS; the sign-in does not work without it, except on localhost.
 3. Sign in with the access key, your name and your PIN.
 
 The copy includes customers' names and mobile numbers, so choose the provider with that in mind.
+
+## Docker
+
+For a shop server, or for the cloud viewer. `compose.yaml` starts PostgreSQL and the program: set `POS_DB_PASSWORD`, then `docker compose up -d`. Printers must be network printers, since a container cannot see USB ones. Behind a proxy, let WebSockets through on `/live`; without them screens still refresh every few seconds.
 
 ## For developers
 

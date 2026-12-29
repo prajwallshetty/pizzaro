@@ -1,5 +1,5 @@
 import { redirect } from 'next/navigation'
-import { can, HOME, type Perm } from '../perms'
+import { can, home, type Perm } from '../perms'
 import { sessionUser, type SessionUser } from './auth'
 import { getDb } from './db'
 
@@ -8,6 +8,6 @@ export async function guard(perm: Perm): Promise<SessionUser> {
   const db = getDb()
   const user = await sessionUser(db)
   if (!user) redirect((await db.user.count()) ? '/login' : '/setup')
-  if (!can(user.role, perm)) redirect(HOME[user.role])
+  if (!can(user, perm)) redirect(home(user))
   return user
 }

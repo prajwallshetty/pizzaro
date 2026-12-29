@@ -1,6 +1,7 @@
 import ReceiptPrinterEncoder from '@point-of-sale/receipt-printer-encoder'
 import type { Doc } from './layout'
 import { LOGO } from './logo'
+import type { Row } from './layout'
 
 /** ESC/POS code pages only hold Latin text, so swap common symbols for ones that print. */
 const printable = (t: string) =>
@@ -22,14 +23,15 @@ export function encodeDoc(doc: Doc, columns: number): Buffer {
   }
   e.size(1, 1).bold(false).align('left').cut('partial')
   const body = Buffer.from(e.encode())
-  return doc.some((r) => r.logo) ? Buffer.concat([logo(), body]) : body
+  const top = doc.find((r) => r.logo)?.logo
+  return top ? Buffer.concat([logo(top === true ? LOGO : top), body]) : body
 }
 
 /** The logo, centred, as a raster image (GS v 0). It always goes at the top. */
-function logo(): Buffer {
-  const bytesPerRow = LOGO.width / 8
-  const raster = [0x1d, 0x76, 0x30, 0, bytesPerRow & 255, bytesPerRow >> 8, LOGO.height & 255, LOGO.height >> 8]
+function logo(dots: Exclude<NonNullable<Row['logo']>, boolean>): Buffer {
+  const bytesPerRow = dots.width / 8
+  const raster = [0x1d, 0x76, 0x30, 0, bytesPerRow & 255, bytesPerRow >> 8, dots.height & 255, dots.height >> 8]
   return Buffer.concat([
-    Buffer.from([0x1b, 0x40, 0x1b, 0x61, 1, ...raster]), Buffer.from(LOGO.bits, 'base64'), Buffer.from([0x0a, 0x1b, 0x61, 0]),
+    Buffer.from([0x1b, 0x40, 0x1b, 0x61, 1, ...raster]), Buffer.from(dots.bits, 'base64'), Buffer.from([0x0a, 0x1b, 0x61, 0]),
   ])
 }

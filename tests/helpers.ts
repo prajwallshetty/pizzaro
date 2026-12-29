@@ -7,10 +7,10 @@ import { connect, getSettings, type DB } from '@/lib/server/db'
 import { getMenu } from '@/lib/server/menu'
 import { saveOrder, type SaveOrder } from '@/lib/server/orders'
 import { openShift } from '@/lib/server/register'
-import { addStarterMenu } from '@/lib/server/starter'
 import { DEFAULT_SETTINGS, type Settings } from '@/lib/settings'
 import { businessDate } from '@/lib/time'
 import type { CartLine, Menu } from '@/lib/types'
+import { addTestMenu } from './menu'
 
 export const ref = () => randomBytes(16).toString('hex')
 export const NOON = Date.parse('2026-12-30T12:00:00+05:30')
@@ -37,10 +37,10 @@ export async function newDb(): Promise<{ db: DB; url: string }> {
 
 export type Shop = Awaited<ReturnType<typeof newShop>>
 
-/** A shop with the starter menu, two kitchen printers, a bill printer, one cashier and an open register. */
+/** A shop with the test menu, two kitchen printers, a bill printer, one cashier and an open register. */
 export async function newShop(change: (s: Settings) => void = () => {}) {
   const { db, url } = await newDb()
-  await db.$transaction(addStarterMenu)
+  await db.$transaction(addTestMenu)
   const settings = structuredClone(DEFAULT_SETTINGS)
   change(settings)
   await db.setting.create({ data: { id: 'settings', value: settings } })
@@ -58,7 +58,7 @@ export async function newShop(change: (s: Settings) => void = () => {}) {
   const size = (short: string) => menu.sizes.find((s) => s.short === short)!.id
   const line = (name: string, x: Partial<CartLine> & { s?: string } = {}): CartLine => {
     const { s, ...rest } = x
-    return { productId: id(name), sizeId: s ? size(s) : null, halfId: null, modIds: [], choices: [], note: '', qty: 1, ...rest }
+    return { productId: id(name), sizeId: s ? size(s) : null, modIds: [], choices: [], note: '', free: false, qty: 1, ...rest }
   }
   return { db, url, who, menu, id, mod, size, line, oven, bar, till, close: () => db.$disconnect() }
 }
@@ -68,7 +68,7 @@ export async function draft(shop: { db: DB; menu: Menu }, lines: CartLine[], x: 
   const s = await getSettings(shop.db)
   const menu = await getMenu(shop.db)
   const r = lines.map((l) => {
-    const out = resolveLine(menu, l, { halfRule: s.pos.halfRule, defaultBps: s.tax.defaultBps })
+    const out = resolveLine(menu, l, { defaultBps: s.tax.defaultBps })
     if (typeof out === 'string') throw new Error(out)
     return out
   })
@@ -84,4 +84,4 @@ export async function draft(shop: { db: DB; menu: Menu }, lines: CartLine[], x: 
   return o
 }
 export const sell = async (shop: Shop, lines: CartLine[], x: Partial<SaveOrder> = {}, now = NOON) =>
-  (await saveOrder(shop.db, await draft(shop, lines, x, now), shop.who, { discount: true }, now)).order
+  (await saveOrder(shop.db, await draft(shop, lines, x, now), shop.who, { discount: true, free: true }, now)).order

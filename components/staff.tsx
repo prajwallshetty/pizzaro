@@ -15,7 +15,8 @@ import { useUser } from './user'
 
 type Person = OutputOf<'staff.list'>[number]
 const ABOUT: Record<Role, string> = {
-  admin: 'Everything, including settings and staff',
+  super_admin: 'Everything, always. Decides what the other roles may do',
+  owner: 'Everything except changing permissions',
   manager: 'Everything except settings and staff. Approves refunds, cancellations and large discounts',
   cashier: 'Billing, orders, customers, cash register and expenses',
   kitchen: 'Kitchen screen, and marking items sold out',
@@ -27,7 +28,7 @@ export function Staff({ cloud }: { cloud: boolean }) {
   return (
     <>
       <PageHead title="Staff and log" />
-      <div className="space-y-3">{can(user.role, 'staff') && <People cloud={cloud} />}<Log /></div>
+      <div className="space-y-3">{can(user, 'staff') && <People cloud={cloud} />}<Logins /><Log /></div>
     </>
   )
 }
@@ -47,17 +48,33 @@ function People({ cloud }: { cloud: boolean }) {
 function PersonForm({ row, onClose, onDone }: { row: Person | null; onClose: () => void; onDone: () => void }) {
   const [x, setX] = useState({ name: row?.name ?? '', role: row?.role ?? ('cashier' as Role), active: row?.active ?? true })
   const [pin, setPin] = useState('')
+  const user = useUser()
   const { busy, submit } = useSubmit()
   return (
     <Dialog open onClose={onClose} title={row ? `Edit ${row.name}` : 'Add person'}>
       <form className="space-y-4 p-6" onSubmit={async (e) => (e.preventDefault(), (await submit(() => call('staff.save', { id: row?.id ?? null, ...x, pin: pin || null }), 'Saved')) && onDone())}>
         <Field label="Name"><Input required autoFocus maxLength={40} value={x.name} onChange={(e) => setX({ ...x, name: e.target.value })} /></Field>
-        <Field label="Role" hint={ABOUT[x.role]}><Select value={x.role} onChange={(e) => setX({ ...x, role: e.target.value as Role })}>{ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}</Select></Field>
+        <Field label="Role" hint={`${ABOUT[x.role]}. Permissions can be changed in Settings.`}><Select value={x.role} onChange={(e) => setX({ ...x, role: e.target.value as Role })}>{ROLES.filter((r) => user.role === 'super_admin' || r === row?.role || (r !== 'super_admin' && r !== 'owner')).map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}</Select></Field>
         <Field label={row ? 'New PIN' : 'PIN'} hint={row ? 'Leave empty to keep the current one' : '4 to 8 digits'}><Input type="password" inputMode="numeric" autoComplete="new-password" required={!row} pattern="\d{4,8}" value={pin} onChange={(e) => setPin(e.target.value)} /></Field>
         {row && <Toggle label="Can sign in" checked={x.active} onChange={(active) => setX({ ...x, active })} />}
         <Button type="submit" className="w-full" disabled={busy}>Save</Button>
       </form>
     </Dialog>
+  )
+}
+
+/** Who signed in, over the last days. The full history is in Reports. */
+function Logins() {
+  const { data } = useAction('logins.list', {})
+  return (
+    <Card>
+      <CardTitle title="Login history" hint="The last 30. Reports has all of them, by date.">{<Link href="/reports#logins" className="text-sm font-bold underline">Full report</Link>}</CardTitle>
+      {!data ? <Loading /> : !data.length ? <Empty title="Nobody has signed in yet" /> : (
+        <div className="max-h-72 overflow-auto"><table className="w-full min-w-[34rem] text-sm"><tbody>{data.map((l) => (
+          <tr key={l.id} className="border-b last:border-0"><td className={`${td} num whitespace-nowrap text-muted-foreground`}>{l.when}</td><td className={`${td} font-bold`}>{l.name}</td><td className={td}><Badge tone={l.action === 'login.failed' ? 'bad' : l.action === 'login.ok' ? 'good' : 'neutral'}>{{ 'login.ok': 'Signed in', 'login.failed': 'Wrong PIN', 'login.out': 'Signed out' }[l.action]}</Badge></td><td className={`${td} text-muted-foreground`}>{[l.device, l.address].filter(Boolean).join(', ')}</td></tr>
+        ))}</tbody></table></div>
+      )}
+    </Card>
   )
 }
 

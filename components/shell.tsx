@@ -1,6 +1,6 @@
 'use client'
 import {
-  Banknote, ChartColumn, ChefHat, ClipboardList, LayoutGrid, LogOut, Menu as MenuIcon, Package, Pizza, Plus, Printer, Settings, UserCog, Users, UtensilsCrossed, KeyRound, CloudOff,
+  Banknote, ChartColumn, ChefHat, ClipboardList, LayoutGrid, LogOut, Menu as MenuIcon, Package, Plus, Printer, ReceiptIndianRupee, ScanLine, Settings, UserCog, Users, UtensilsCrossed, KeyRound, CloudOff,
 } from 'lucide-react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
@@ -16,13 +16,14 @@ import { Button } from './ui/button'
 import { Dialog } from './ui/dialog'
 import { Field, Input } from './ui/form'
 
-type User = { name: string; role: Role }
-const NAV: { href: string; label: string; icon: typeof Pizza; perm: Perm }[] = [
+type User = { name: string; role: Role; perms: Perm[] }
+const NAV: { href: string; label: string; icon: typeof Plus; perm: Perm }[] = [
   { href: '/', label: 'Dashboard', icon: LayoutGrid, perm: 'dashboard' },
-  { href: '/pos', label: 'Billing', icon: Pizza, perm: 'pos' },
+  { href: '/pos', label: 'Billing', icon: ScanLine, perm: 'pos' },
   { href: '/orders', label: 'Orders', icon: ClipboardList, perm: 'pos' },
   { href: '/kitchen', label: 'Kitchen', icon: ChefHat, perm: 'kitchen' },
   { href: '/register', label: 'Cash register', icon: Banknote, perm: 'register' },
+  { href: '/expenses', label: 'Expenses', icon: ReceiptIndianRupee, perm: 'expenses' },
   { href: '/customers', label: 'Customers', icon: Users, perm: 'customers' },
   { href: '/menu', label: 'Menu', icon: UtensilsCrossed, perm: 'menu.sellout' },
   { href: '/inventory', label: 'Inventory', icon: Package, perm: 'inventory' },
@@ -31,7 +32,7 @@ const NAV: { href: string; label: string; icon: typeof Pizza; perm: Perm }[] = [
   { href: '/settings', label: 'Settings', icon: Settings, perm: 'settings' },
 ]
 
-export function Shell({ user, shop, cloud, children }: { user: User; shop: string; cloud: boolean; children: ReactNode }) {
+export function Shell({ user, shop, logo, cloud, children }: { user: User; shop: string; logo: string; cloud: boolean; children: ReactNode }) {
   const path = usePathname()
   const [open, setOpen] = useState(false)
   useEffect(() => setOpen(false), [path])
@@ -42,22 +43,22 @@ export function Shell({ user, shop, cloud, children }: { user: User; shop: strin
       {open && <button aria-label="Close menu" className="fixed inset-0 z-30 bg-[#0a1a38]/40 lg:hidden" onClick={() => setOpen(false)} />}
       <aside className={cn('no-print fixed inset-y-0 left-0 z-40 flex w-64 flex-col gap-3 overflow-y-auto bg-background p-4 transition-transform max-lg:rounded-r-3xl lg:static lg:m-3 lg:mr-0 lg:rounded-card', open ? 'max-lg:translate-x-0' : 'max-lg:-translate-x-full max-lg:invisible', slim && 'lg:w-[4.75rem] lg:p-3')}>
         <Link href="/" className="block" aria-label={`${shop}, home`}>
-          <img src="/brand/logo.png" alt="Pizzaro" width={760} height={319} className={cn('mx-auto w-40', slim && 'lg:hidden')} />
-          {slim && <img src="/brand/mark.png" alt="" className="mx-auto hidden size-12 lg:block" />}
+          <img src={logo || '/brand/logo.png'} alt={logo ? shop : 'PIZZARO POS'} className={cn('mx-auto max-h-24 w-40 object-contain', slim && 'lg:hidden')} />
+          {slim && <img src={logo || '/brand/mark.png'} alt="" className="mx-auto hidden size-12 object-contain lg:block" />}
         </Link>
-        {can(user.role, 'pos') && !cloud && (
+        {can(user, 'pos') && !cloud && (
           <Link href="/pos?new=1" title="New order" className="flex h-11 shrink-0 items-center justify-center gap-2 rounded-full border font-bold hover:bg-muted">
             <Plus className="size-4" /> <span className={cn(slim && 'lg:sr-only')}>New order</span>
           </Link>
         )}
-        <nav className="flex flex-1 flex-col gap-1" aria-label="Main">
-          {NAV.filter((n) => can(user.role, n.perm) && !(cloud && ['/pos', '/kitchen', '/settings'].includes(n.href))).map((n) => (
+        <nav className="flex flex-1 flex-col gap-0.5" aria-label="Main">
+          {NAV.filter((n) => can(user, n.perm) && !(cloud && ['/pos', '/kitchen', '/settings'].includes(n.href))).map((n) => (
             <Link
               key={n.href}
               href={n.href}
               title={n.label}
               aria-current={path === n.href ? 'page' : undefined}
-              className={cn('flex h-11 shrink-0 items-center gap-3 rounded-full px-4 [@media(max-height:820px)]:lg:h-9.5 font-semibold text-muted-foreground hover:bg-muted hover:text-foreground aria-[current]:bg-primary aria-[current]:text-white', slim && 'lg:justify-center lg:px-0')}
+              className={cn('flex h-11 shrink-0 items-center gap-3 rounded-full px-4 [@media(max-height:880px)]:lg:h-9.5 font-semibold text-muted-foreground hover:bg-muted hover:text-foreground aria-[current]:bg-primary aria-[current]:text-white', slim && 'lg:justify-center lg:px-0')}
             >
               <n.icon className="size-5 shrink-0" /> <span className={cn(slim && 'lg:sr-only')}>{n.label}</span>
             </Link>
@@ -68,13 +69,13 @@ export function Shell({ user, shop, cloud, children }: { user: User; shop: strin
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="no-print flex items-center gap-3 px-3 pt-3 lg:hidden">
           <Button variant="outline" size="icon" aria-label="Open menu" onClick={() => setOpen(true)}><MenuIcon /></Button>
-          <img src="/brand/logo.png" alt="Pizzaro" className="h-11" />
+          <img src={logo || '/brand/logo.png'} alt={logo ? shop : 'PIZZARO POS'} className="h-11 max-w-36 object-contain" />
           <span className="flex-1" />
           {!cloud && <PrinterPill />}
         </div>
         <main className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3 lg:p-4">
           <div className="no-print contents">
-            {cloud ? <p className="mb-3 flex items-center gap-2 rounded-2xl bg-blue-soft px-4 py-2.5 text-sm text-blue"><CloudOff className="size-4" /> Cloud copy, for viewing only. Changes are made at the shop.</p> : <PrintAlerts role={user.role} />}
+            {cloud ? <p className="mb-3 flex items-center gap-2 rounded-2xl bg-blue-soft px-4 py-2.5 text-sm text-blue"><CloudOff className="size-4" /> Cloud copy, for viewing only. Changes are made at the shop.</p> : <PrintAlerts />}
           </div>
           {children}
         </main>

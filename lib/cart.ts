@@ -3,8 +3,7 @@ import type { CartLine, DiscountChoice, Menu, Mod, ModifierDTO, OfferDTO, Part }
 
 // Shared by the till (live prices) and the server (the prices that are stored).
 
-export type HalfRule = 'higher' | 'average'
-export type LineRules = { halfRule: HalfRule; defaultBps: number }
+export type LineRules = { defaultBps: number }
 export type Resolved = {
   line: CartLine
   name: string
@@ -13,6 +12,8 @@ export type Resolved = {
   parts: Part[]
   base: number
   unit: number
+  /** Complimentary: the normal price of one. */
+  freeValue: number
   gstBps: number
   hsn: string | null
   categoryId: number
@@ -24,6 +25,13 @@ export type Resolved = {
 export const modPrice = (m: ModifierDTO, sizeId: number | null) =>
   (sizeId !== null ? m.prices[sizeId] : undefined) ?? m.price
 
+/** Can be sold now: not marked as sold out, and its part of the menu is switched on. */
+export function onSale(menu: Pick<Menu, 'categories'>, p: { available: boolean; categoryId: number }): boolean {
+  const c = menu.categories.find((x) => x.id === p.categoryId)
+  const parent = menu.categories.find((x) => x.id === c?.parentId)
+  return p.available && (c?.available ?? true) && (parent?.available ?? true)
+}
+
 /** Price a cart line against the menu. Returns a message when it cannot be sold as it is. */
 export function resolveLine(menu: Menu, line: CartLine, rules: LineRules): Resolved | string {
   const product = menu.products.find((p) => p.id === line.productId && p.active)
@@ -32,22 +40,11 @@ export function resolveLine(menu: Menu, line: CartLine, rules: LineRules): Resol
   const priceOf = (p: typeof product, sizeId: number | null) => (sizeId === null ? p.price : p.prices[sizeId])
   const size = sizeOf(line.sizeId)
   let base = priceOf(product, line.sizeId)
-  if (size === undefined || base === null || base === undefined) return `${product.name}: this size is not sold any more`
+  if (size === undefined || base === null || base === undefined) return `${product.name}: this variant is not sold any more`
 
-  let name = product.name
-  let parts: Part[] = [{ productId: product.id, sizeId: line.sizeId, name: product.name, share: 1 }]
-  const soldOut = product.available ? [] : [product.name]
+  let parts: Part[] = [{ productId: product.id, sizeId: line.sizeId, name: product.name }]
+  const soldOut = onSale(menu, product) ? [] : [product.name]
 
-  if (line.halfId !== null) {
-    const half = menu.products.find((p) => p.id === line.halfId && p.active)
-    const other = half && priceOf(half, line.sizeId)
-    if (!product.allowHalf || !half?.allowHalf || size === null || other === undefined || other === null)
-      return 'These two pizzas cannot be combined'
-    base = rules.halfRule === 'higher' ? Math.max(base, other) : Math.round((base + other) / 2)
-    name = `Half ${product.name} / Half ${half.name}`
-    parts = [product, half].map((p) => ({ productId: p.id, sizeId: line.sizeId, name: p.name, share: 0.5 }))
-    if (!half.available) soldOut.push(half.name)
-  }
   if (product.isCombo) {
     if (line.choices.length !== product.slots.length) return `${product.name}: choose every part of the combo`
     parts = []
@@ -57,8 +54,8 @@ export function resolveLine(menu: Menu, line: CartLine, rules: LineRules): Resol
       const s = o && sizeOf(o.sizeId)
       if (!o || !p || s === undefined) return `${product.name}: choose ${slot.name.toLowerCase()} again`
       base += o.extra
-      parts.push({ productId: p.id, sizeId: o.sizeId, name: s ? `${p.name} (${s.name})` : p.name, share: 1 })
-      if (!p.available) soldOut.push(p.name)
+      parts.push({ productId: p.id, sizeId: o.sizeId, name: s ? `${p.name} (${s.name})` : p.name })
+      if (!onSale(menu, p)) soldOut.push(p.name)
     }
   } else if (line.choices.length) return 'Invalid combo'
 
@@ -75,15 +72,17 @@ export function resolveLine(menu: Menu, line: CartLine, rules: LineRules): Resol
   }
   if (mods.length !== new Set(line.modIds).size) return `${product.name}: an extra is no longer available`
 
+  const unit = base + mods.reduce((a, m) => a + m.price, 0)
   const category = menu.categories.find((c) => c.id === product.categoryId)
   return {
     line,
-    name,
+    name: product.name,
     size: size?.name ?? null,
-    mods,
+    mods: line.free ? mods.map((m) => ({ ...m, price: 0 })) : mods,
     parts,
-    base,
-    unit: base + mods.reduce((a, m) => a + m.price, 0),
+    base: line.free ? 0 : base,
+    unit: line.free ? 0 : unit,
+    freeValue: line.free ? unit : 0,
     gstBps: product.gstBps ?? rules.defaultBps,
     hsn: product.hsn,
     categoryId: product.categoryId,
@@ -92,25 +91,35 @@ export function resolveLine(menu: Menu, line: CartLine, rules: LineRules): Resol
   }
 }
 
-/** Same product with the same choices. Quantity and itemId do not count. */
+/** Same product with the same choices, as the kitchen sees it. Quantity, itemId and who pays do not count. */
 export function configKey(l: CartLine): string {
-  return JSON.stringify([l.productId, l.sizeId, l.halfId, [...l.modIds].sort((a, b) => a - b), l.choices, l.note.trim()])
+  return JSON.stringify([l.productId, l.sizeId, [...l.modIds].sort((a, b) => a - b), l.choices, l.note.trim()])
 }
 
 /** Why an offer does not apply right now, or null when it does. */
-export function offerProblem(o: OfferDTO, subtotal: number, date: string): string | null {
+export function offerProblem(o: OfferDTO, subtotal: number, date: string, customer: { birthday: string | null } | null): string | null {
   if (!o.active) return 'Offer is switched off'
+  if (o.birthdayDays !== null && !birthdayWithin(customer?.birthday, date, o.birthdayDays)) return customer ? `Only within ${o.birthdayDays} days of the customer's birthday` : 'Add the customer first: this is a birthday offer'
   if ((o.startsOn && date < o.startsOn) || (o.endsOn && date > o.endsOn)) return 'Not valid today'
   if (o.days.length && !o.days.includes(new Date(`${date}T00:00:00Z`).getUTCDay())) return 'Not valid today'
   if (subtotal < o.minBill) return `Needs a bill of ${rupees(o.minBill)}`
   return null
 }
 
+/** Is the birthday (MM-DD) at most this many days before or after the date? */
+export function birthdayWithin(birthday: string | null | undefined, date: string, days: number): boolean {
+  if (!birthday) return false
+  const day = Date.parse(date)
+  const year = Number(date.slice(0, 4))
+  // 29 February counts as 1 March in other years.
+  return [year - 1, year, year + 1].some((y) => Math.abs(Date.UTC(y, Number(birthday.slice(0, 2)) - 1, Number(birthday.slice(3))) - day) <= days * 86_400_000)
+}
+
 export type DiscountContext = {
   subtotal: number
   date: string
   offers: OfferDTO[]
-  customer: { discountBps: number; points: number } | null
+  customer: { discountBps: number; points: number; birthday: string | null } | null
   loyalty: { enabled: boolean; pointValue: number; minRedeem: number }
 }
 export type DiscountResult = { label: string; bill: number; points: number; pointsDiscount: number; problem: string | null }
@@ -128,7 +137,7 @@ export function calcDiscount(choice: DiscountChoice, points: number, c: Discount
     else (bill = percent(c.customer.discountBps)), (label = `Customer discount ${c.customer.discountBps / 100}%`)
   } else if (choice.kind === 'offer') {
     const o = c.offers.find((x) => x.id === choice.offerId)
-    problem = o ? offerProblem(o, c.subtotal, c.date) : 'Offer no longer exists'
+    problem = o ? offerProblem(o, c.subtotal, c.date, c.customer) : 'Offer no longer exists'
     if (o && !problem) {
       bill = Math.min(o.isPercent ? percent(o.value) : o.value, o.maxDiscount ?? Infinity)
       label = o.name

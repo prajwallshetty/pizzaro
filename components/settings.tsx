@@ -1,23 +1,25 @@
 'use client'
-import { Pencil, Plus, Printer as PrinterIcon, RefreshCw, Save } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { DatabaseBackup, ImagePlus, Pencil, Plus, Printer as PrinterIcon, RefreshCw, Save } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { call } from '@/lib/client'
-import { docText, kotDoc, receiptDoc } from '@/lib/print/layout'
-import { sampleKot, sampleOrder } from '@/lib/print/sample'
+import { EDITABLE_ROLES, PERMS, PERM_IDS, permsOf } from '@/lib/perms'
+import { cancelDoc, docText, kotDoc, receiptDoc, refundDoc } from '@/lib/print/layout'
+import { sampleCancelled, sampleKot, sampleOrder, sampleRefund } from '@/lib/print/sample'
 import type { Settings } from '@/lib/settings'
 import type { PrinterInput } from '@/lib/settings'
-import { ORDER_TYPES, TYPE_LABEL, type OrderType } from '@/lib/types'
+import { ORDER_TYPES, ROLE_LABEL, TYPE_LABEL, type OrderType, type Role } from '@/lib/types'
+import { logoDots, uploadPhoto } from './file-input'
 import { useAction, useSubmit } from './hooks'
 import { Button } from './ui/button'
 import { Badge, Card, CardTitle, Empty, Loading, PageHead } from './ui/card'
 import { Dialog } from './ui/dialog'
 import { Field, Input, MoneyInput, Segmented, Select, Textarea, Toggle } from './ui/form'
 
-const TABS = { business: 'Business', printers: 'Printers', receipt: 'Bills and KOT', tax: 'Tax and numbers', billing: 'Billing rules', loyalty: 'Loyalty', system: 'System' }
+const TABS = { business: 'Business', printers: 'Printers', receipt: 'Tickets', tax: 'Tax and numbers', billing: 'Billing rules', payments: 'Payments', loyalty: 'Loyalty', permissions: 'Permissions', system: 'System and backup' }
 type Tab = keyof typeof TABS
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
-export function SettingsScreen({ first, version }: { first: Settings; version: string }) {
+export function SettingsScreen({ first, version, role }: { first: Settings; version: string; role: Role }) {
   const [saved, setSaved] = useState(first)
   const [s, setS] = useState(first)
   const [tab, setTab] = useState<Tab>('business')
@@ -39,10 +41,11 @@ export function SettingsScreen({ first, version }: { first: Settings; version: s
 
   return (
     <>
-      <PageHead title="Settings">{tab !== 'printers' && tab !== 'system' && <Button disabled={!dirty || busy} onClick={save}><Save /> {dirty ? 'Save changes' : 'Saved'}</Button>}</PageHead>
+      <PageHead title="Settings">{tab !== 'printers' && <Button disabled={!dirty || busy} onClick={save}><Save /> {dirty ? 'Save changes' : 'Saved'}</Button>}</PageHead>
       <Segmented label="Settings section" className="mb-3 w-fit max-w-full bg-background" value={tab} onChange={(t) => (setTab(t), history.replaceState(null, '', `#${t}`))} options={(Object.keys(TABS) as Tab[]).map((value) => ({ value, label: TABS[value] }))} />
       {tab === 'business' && (
         <Card className="grid max-w-3xl gap-4 sm:grid-cols-2">
+          <Logo value={s.shop.logo} onChange={(logo) => (setS({ ...s, shop: { ...s.shop, logo } }), setSaved({ ...saved, shop: { ...saved.shop, logo } }))} base={saved} />
           <Field label="Business name" hint="Printed on every bill"><Input maxLength={60} value={s.shop.name} onChange={(e) => set('shop', { name: e.target.value })} /></Field>
           <Field label="Phone"><Input maxLength={40} value={s.shop.phone} onChange={(e) => set('shop', { phone: e.target.value })} /></Field>
           <Field label="Address" className="sm:col-span-2"><Textarea maxLength={200} value={s.shop.address} onChange={(e) => set('shop', { address: e.target.value })} /></Field>
@@ -51,25 +54,7 @@ export function SettingsScreen({ first, version }: { first: Settings; version: s
         </Card>
       )}
       {tab === 'printers' && <Printers />}
-      {tab === 'receipt' && (
-        <div className="grid items-start gap-3 lg:grid-cols-2">
-          <Card className="space-y-5">
-            <Field label="Bill template"><Segmented label="Bill template" value={s.receipt.template} onChange={(template) => set('receipt', { template })} options={[{ value: 'standard', label: 'Standard' }, { value: 'compact', label: 'Compact' }, { value: 'detailed', label: 'Detailed' }]} /></Field>
-            <Toggle label="Print the logo" hint="Not on the compact bill" checked={s.receipt.showLogo} onChange={(showLogo) => set('receipt', { showLogo })} />
-            <Toggle label="Print the customer bill by itself" hint="Off: print it with a button when the customer asks" checked={s.receipt.autoPrint} onChange={(autoPrint) => set('receipt', { autoPrint })} />
-            <Field label="Line under the name"><Input maxLength={120} value={s.receipt.header} onChange={(e) => set('receipt', { header: e.target.value })} /></Field>
-            <Field label="Message at the bottom"><Input maxLength={200} value={s.receipt.footer} onChange={(e) => set('receipt', { footer: e.target.value })} /></Field>
-            <Toggle label="Show prices on the KOT" hint="Usually off" checked={s.kot.showPrices} onChange={(showPrices) => set('kot', { showPrices })} />
-          </Card>
-          <Card>
-            <CardTitle title="Preview" hint="80 mm paper, with a made-up order" />
-            <div className="flex flex-wrap gap-4 overflow-x-auto">
-              <div className="paper rounded-xl border bg-white p-4">{s.receipt.showLogo && s.receipt.template !== 'compact' && <img src="/brand/logo.png" alt="" className="mx-auto mb-2 w-44 grayscale contrast-200" />}{docText(receiptDoc(sampleOrder(s), s, 42), 42)}</div>
-              <div className="paper rounded-xl border bg-white p-4">{docText(kotDoc(sampleKot(s), 42), 42)}</div>
-            </div>
-          </Card>
-        </div>
-      )}
+      {tab === 'receipt' && <Tickets s={s} set={set} list={list} />}
       {tab === 'tax' && (
         <Card className="max-w-3xl space-y-5">
           <Toggle label="Charge GST" hint="CGST and SGST in equal halves" checked={s.tax.enabled} onChange={(enabled) => set('tax', { enabled })} />
@@ -90,14 +75,16 @@ export function SettingsScreen({ first, version }: { first: Settings; version: s
       {tab === 'billing' && (
         <Card className="grid max-w-3xl gap-5 sm:grid-cols-2">
           <Field label="New orders start as"><Select value={s.pos.defaultType} onChange={(e) => set('pos', { defaultType: e.target.value as OrderType })}>{ORDER_TYPES.map((t) => <option key={t} value={t}>{TYPE_LABEL[t]}</option>)}</Select></Field>
-          <Field label="Half-and-half price"><Select value={s.pos.halfRule} onChange={(e) => set('pos', { halfRule: e.target.value as 'higher' })}><option value="higher">The dearer half</option><option value="average">The average of both</option></Select></Field>
+          <Field label="Ingredients leave the stock"><Select value={s.pos.stockWhen} onChange={(e) => set('pos', { stockWhen: e.target.value as 'bill' })}><option value="bill">When the bill is paid</option><option value="kitchen">When the kitchen gets the order</option></Select></Field>
           <Field label="Cashier discount limit, %" hint="More than this needs a manager's PIN"><Pct value={s.pos.cashierMaxDiscountBps} onChange={(cashierMaxDiscountBps) => set('pos', { cashierMaxDiscountBps })} /></Field>
-          <span />
+          <Toggle label="Print the day report by itself" hint="After the day has ended, on the bill printer" checked={s.pos.printDayReport} onChange={(printDayReport) => set('pos', { printDayReport })} />
           <Lines label="Tables" hint="One per line. Leave empty to type any table." value={s.pos.tables} onChange={(v) => set('pos', { tables: list(v) })} />
           <Lines label="Reasons for cancelling" hint="One per line" value={s.pos.cancelReasons} onChange={(v) => set('pos', { cancelReasons: list(v) })} />
           <Lines label="Expense categories" hint="One per line" value={s.pos.expenseCategories} onChange={(v) => set('pos', { expenseCategories: list(v) })} />
         </Card>
       )}
+      {tab === 'payments' && <Payments s={s} onChange={(payments) => setS({ ...s, payments })} />}
+      {tab === 'permissions' && <Permissions s={s} mayEdit={role === 'super_admin'} onChange={(permissions) => setS({ ...s, permissions })} />}
       {tab === 'loyalty' && (
         <Card className="max-w-3xl space-y-5">
           <Toggle label="Loyalty points" hint="Saved customers collect points on every bill" checked={s.loyalty.enabled} onChange={(enabled) => set('loyalty', { enabled })} />
@@ -109,7 +96,7 @@ export function SettingsScreen({ first, version }: { first: Settings; version: s
           <p className="num text-sm text-muted-foreground">Customers get back about {((s.loyalty.earnPer100 * s.loyalty.pointValue) / 100).toFixed(2)}% of what they spend.</p>
         </Card>
       )}
-      {tab === 'system' && <System version={version} />}
+      {tab === 'system' && <System version={version} s={s} set={set} />}
     </>
   )
 }
@@ -124,16 +111,160 @@ function Lines({ label, hint, value, onChange }: { label: string; hint: string; 
   return <Field label={label} hint={hint}><Textarea rows={6} value={text} onChange={(e) => (setText(e.target.value), onChange(e.target.value))} /></Field>
 }
 
-function System({ version }: { version: string }) {
-  const { data } = useAction('system.status', {}, 10_000)
+type Set = <K extends keyof Settings>(k: K, v: Partial<Settings[K]>) => void
+
+/** Saved right away, with a black and white copy for the bill printer. */
+function Logo({ value, base, onChange }: { value: string; base: Settings; onChange: (logo: string) => void }) {
+  const file = useRef<HTMLInputElement>(null)
+  const { busy, submit } = useSubmit()
+  const store = async (logo: string, dots: Awaited<ReturnType<typeof logoDots>> | null) => {
+    await call('settings.save', { ...base, shop: { ...base.shop, logo } })
+    await call('settings.logo', dots)
+    onChange(logo)
+  }
+  return (
+    <div className="flex items-center gap-4 sm:col-span-2">
+      <span className="h-24 w-40 shrink-0 rounded-2xl border bg-white p-2"><img src={value || '/brand/logo.png'} alt="Logo" className="size-full object-contain" /></span>
+      <div className="space-y-2">
+        <p className="text-sm text-muted-foreground">On bills, invoices and the sign-in screen. Dark artwork on white prints best.</p>
+        <input ref={file} type="file" accept="image/*" className="hidden" onChange={(e) => {
+          const f = e.target.files?.[0]
+          if (f) void submit(async () => store(await uploadPhoto(f, 800), await logoDots(f)), 'Logo saved')
+        }} />
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => file.current?.click()}><ImagePlus /> Choose a logo</Button>
+        {value && <Button size="sm" variant="ghost" disabled={busy} onClick={() => submit(() => store('', null), 'Back to the original logo')}>Use the original</Button>}
+      </div>
+    </div>
+  )
+}
+
+const PREVIEW = { receipt: 'Customer bill', kot: 'Kitchen KOT', cancel: 'Cancellation slip', refund: 'Refund receipt' }
+function Tickets({ s, set, list }: { s: Settings; set: Set; list: (v: string) => string[] }) {
+  const [show, setShow] = useState<keyof typeof PREVIEW>('receipt')
+  const [columns, setColumns] = useState<'42' | '32'>('42')
+  const width = Number(columns)
+  const doc = { receipt: () => receiptDoc(sampleOrder(s), s, width), kot: () => kotDoc(sampleKot(s), width), cancel: () => cancelDoc(sampleCancelled(s), s, width), refund: () => refundDoc(sampleOrder(s), sampleRefund(s), s, width) }[show]()
+  return (
+    <>
+      <Segmented label="Ticket" className="mb-3 w-fit max-w-full" value={show} onChange={setShow} options={(Object.keys(PREVIEW) as (typeof show)[]).map((value) => ({ value, label: PREVIEW[value] }))} />
+      <div className="grid items-start gap-3 lg:grid-cols-2">
+        <Card className="space-y-5">
+          {show === 'receipt' && (
+            <>
+              <Field label="Layout"><Segmented label="Layout" value={s.receipt.template} onChange={(template) => set('receipt', { template })} options={[{ value: 'standard', label: 'Standard' }, { value: 'compact', label: 'Compact' }, { value: 'detailed', label: 'Detailed' }]} /></Field>
+              <Toggle label="Print the logo" hint="Choose yours under Business. Not on the compact bill." checked={s.receipt.showLogo} onChange={(showLogo) => set('receipt', { showLogo })} />
+              <Toggle label="Print the customer bill by itself" hint="Off: print it with a button when the customer asks" checked={s.receipt.autoPrint} onChange={(autoPrint) => set('receipt', { autoPrint })} />
+              <Field label="Line under the name"><Input maxLength={120} value={s.receipt.header} onChange={(e) => set('receipt', { header: e.target.value })} /></Field>
+              <Field label="Message at the bottom"><Input maxLength={200} value={s.receipt.footer} onChange={(e) => set('receipt', { footer: e.target.value })} /></Field>
+            </>
+          )}
+          {show === 'kot' && (
+            <>
+              <Field label="Title" hint="Empty: KITCHEN ORDER"><Input maxLength={30} value={s.kot.title} onChange={(e) => set('kot', { title: e.target.value })} /></Field>
+              <Toggle label="Show prices" hint="Usually off" checked={s.kot.showPrices} onChange={(showPrices) => set('kot', { showPrices })} />
+              <Toggle label="Show the customer's name" checked={s.kot.showCustomer} onChange={(showCustomer) => set('kot', { showCustomer })} />
+              <Lines label="Quick notes" hint="One per line. Buttons under the instructions field while billing." value={s.kot.quickNotes} onChange={(v) => set('kot', { quickNotes: list(v) })} />
+            </>
+          )}
+          {show === 'cancel' && (
+            <>
+              <Toggle label="Print by itself" hint="On the bill printer, when a paid bill is cancelled" checked={s.cancelSlip.autoPrint} onChange={(autoPrint) => set('cancelSlip', { autoPrint })} />
+              <Field label="Title"><Input maxLength={30} value={s.cancelSlip.title} onChange={(e) => set('cancelSlip', { title: e.target.value })} /></Field>
+              <Field label="Message at the bottom"><Input maxLength={200} value={s.cancelSlip.footer} onChange={(e) => set('cancelSlip', { footer: e.target.value })} /></Field>
+              <p className="text-sm text-muted-foreground">The kitchen gets its own cancellation ticket for anything it was already making.</p>
+            </>
+          )}
+          {show === 'refund' && (
+            <>
+              <Toggle label="Print by itself" checked={s.refundSlip.autoPrint} onChange={(autoPrint) => set('refundSlip', { autoPrint })} />
+              <Toggle label="Line for the customer's signature" checked={s.refundSlip.signature} onChange={(signature) => set('refundSlip', { signature })} />
+              <Field label="Title"><Input maxLength={30} value={s.refundSlip.title} onChange={(e) => set('refundSlip', { title: e.target.value })} /></Field>
+              <Field label="Message at the bottom"><Input maxLength={200} value={s.refundSlip.footer} onChange={(e) => set('refundSlip', { footer: e.target.value })} /></Field>
+            </>
+          )}
+        </Card>
+        <Card>
+          <CardTitle title="Preview" hint="With a made-up order"><Segmented label="Paper" value={columns} onChange={setColumns} options={[{ value: '42', label: '80 mm' }, { value: '32', label: '58 mm' }]} /></CardTitle>
+          <div className="overflow-x-auto"><div className="paper mx-auto w-fit rounded-xl border bg-white p-4">{show !== 'kot' && s.receipt.showLogo && s.receipt.template !== 'compact' && (s.shop.logo || s.shop.name.toLowerCase().includes('pizzaro')) && <img src={s.shop.logo || '/brand/logo.png'} alt="" className="mx-auto mb-2 max-h-24 w-44 object-contain grayscale contrast-200" />}{docText(doc, width)}</div></div>
+        </Card>
+      </div>
+    </>
+  )
+}
+
+function Payments({ s, onChange }: { s: Settings; onChange: (p: Settings['payments']) => void }) {
+  const [name, setName] = useState('')
+  const change = (id: string, c: Partial<Settings['payments'][number]>) => onChange(s.payments.map((m) => (m.id === id ? { ...m, ...c } : m)))
+  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 20)
   return (
     <Card className="max-w-3xl space-y-4">
-      <p><b>PizzaPOS {version}</b></p>
-      <div><p className="font-bold">Backups</p><p className="text-sm text-muted-foreground">A full copy is written every hour to data/backups on the shop computer, one file per day, for 30 days. Copy that folder to a USB drive or cloud folder now and then.</p></div>
-      <div><p className="font-bold">Cloud copy</p>
-        {!data ? null : !data.cloud ? <p className="text-sm text-muted-foreground">Not set up. The README explains how to see the dashboard and reports from home.</p> : <p className="text-sm">Last sent: {data.lastSync ?? 'never'}. {data.waiting ? `${data.waiting} changes waiting for the internet.` : 'Everything is up to date.'}</p>}
-      </div>
+      <p className="text-sm text-muted-foreground">Payments happen outside this program: at the QR stand, the card machine or in cash. The cashier records which one was used. Old bills keep the method they had.</p>
+      <ul className="divide-y">{s.payments.map((m) => (
+        <li key={m.id} className="flex items-center gap-4 py-3">
+          <Input aria-label="Name" maxLength={20} value={m.label} onChange={(e) => change(m.id, { label: e.target.value })} className="max-w-xs" />
+          <span className="flex-1" />
+          {m.id === 'cash' ? <Badge>Always on: goes through the drawer</Badge> : <Toggle label={m.active ? 'In use' : 'Off'} checked={m.active} onChange={(active) => change(m.id, { active })} />}
+        </li>
+      ))}</ul>
+      <form className="flex items-end gap-2" onSubmit={(e) => (e.preventDefault(), onChange([...s.payments, { id, label: name.trim(), active: true }]), setName(''))}>
+        <Field label="Add a method" hint="For example: Meal card, Bank transfer" className="flex-1"><Input maxLength={20} value={name} onChange={(e) => setName(e.target.value)} /></Field>
+        <Button type="submit" variant="outline" className="mb-5" disabled={!id || s.payments.length >= 12 || s.payments.some((m) => m.id === id)}><Plus /> Add</Button>
+      </form>
     </Card>
+  )
+}
+
+function Permissions({ s, mayEdit, onChange }: { s: Settings; mayEdit: boolean; onChange: (p: Settings['permissions']) => void }) {
+  return (
+    <Card>
+      <CardTitle title="What each role may do" hint={mayEdit ? 'The super admin may always do everything. Changes work from the next tap, without signing in again.' : 'Only a super admin can change this.'}>
+        {mayEdit && Object.keys(s.permissions).length > 0 && <Button size="sm" variant="outline" onClick={() => onChange({})}>Back to the usual</Button>}
+      </CardTitle>
+      <div className="overflow-x-auto"><table className="w-full min-w-[46rem] text-sm">
+        <thead><tr className="border-b text-left"><th className="py-2 pr-4">Allowed to</th>{EDITABLE_ROLES.map((r) => <th key={r} className="px-2 py-2 text-center">{ROLE_LABEL[r]}</th>)}</tr></thead>
+        <tbody>{PERM_IDS.map((p) => (
+          <tr key={p} className="border-b last:border-0 hover:bg-muted">
+            <td className="py-1 pr-4 font-semibold">{PERMS[p][0]}</td>
+            {EDITABLE_ROLES.map((r) => {
+              const has = permsOf(r, s.permissions)
+              const on = has.includes(p)
+              return (
+                <td key={r} className="text-center"><label className="inline-grid size-11 cursor-pointer place-items-center"><input
+                  type="checkbox" className="size-5 accent-[#0a1a38]" disabled={!mayEdit} checked={on} aria-label={`${ROLE_LABEL[r]}: ${PERMS[p][0]}`}
+                  onChange={() => onChange({ ...s.permissions, [r]: PERM_IDS.filter((x) => (x === p ? !on : has.includes(x))) })}
+                /></label></td>
+              )
+            })}
+          </tr>
+        ))}</tbody>
+      </table></div>
+    </Card>
+  )
+}
+
+function System({ version, s, set }: { version: string; s: Settings; set: Set }) {
+  const { data, reload } = useAction('system.status', {}, 10_000)
+  const { busy, submit } = useSubmit()
+  const size = (n: number) => (n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1000))} KB`)
+  return (
+    <div className="grid items-start gap-3 lg:grid-cols-2">
+      <Card className="space-y-4">
+        <CardTitle title="Backups" hint="A full copy every hour, one file per day"><Button size="sm" variant="outline" disabled={busy} onClick={() => submit(() => call('backup.now', {}), 'Backup made').then(reload)}><DatabaseBackup /> Back up now</Button></CardTitle>
+        {data && <p className="text-sm">{data.backups.last ? <>Last one: <b>{data.backups.last.when}</b>, {size(data.backups.last.size)}. {data.backups.count} {data.backups.count === 1 ? 'day' : 'days'} kept.</> : 'None yet. The first is made within an hour of starting.'}<span className="block break-all text-muted-foreground">{data.backups.folder}</span></p>}
+        <Field label="Keep for how many days" className="max-w-40"><Whole value={s.backup.keepDays} onChange={(keepDays) => set('backup', { keepDays })} /></Field>
+        <Field label="Second place for every backup" hint="A folder on a USB drive or one that a cloud drive copies. If this computer breaks, only copies elsewhere help."><Input placeholder={'For example E:\\backup or /media/usb'} maxLength={200} value={s.backup.folder} onChange={(e) => set('backup', { folder: e.target.value })} /></Field>
+        {data?.backups.second && <p className={data.backups.second.ready ? 'text-sm' : 'rounded-xl bg-warning-soft px-3 py-2 text-sm font-semibold text-warning'}>{data.backups.second.ready ? `Last copy there: ${data.backups.second.last?.when ?? 'none yet'}` : 'That folder is not there right now. Is the drive plugged in?'}</p>}
+      </Card>
+      <Card className="space-y-4">
+        <CardTitle title="Cloud copy" hint="To see the dashboard and reports from home" />
+        {!data ? null : !data.cloud ? <p className="text-sm text-muted-foreground">Not set up. The README explains how.</p> : <p className="text-sm">Last sent: {data.lastSync ?? 'never'}. {data.waiting ? `${data.waiting} changes waiting for the internet.` : 'Everything is up to date.'}</p>}
+        <p className="border-t pt-4 text-sm text-muted-foreground">PIZZARO POS {version}</p>
+      </Card>
+      <Card className="lg:col-span-2">
+        <CardTitle title="Errors" hint="Problems the program ran into, newest first. Also in data/logs." />
+        {!data?.errors.length ? <p className="text-sm text-muted-foreground">None.</p> : <ul className="max-h-80 space-y-2 overflow-y-auto text-sm">{data.errors.map((e, i) => <li key={i} className="border-b pb-2 last:border-0"><span className="num text-muted-foreground">{e.when}, {e.where}</span><span className="block break-words">{e.error.split('\n')[0]}</span></li>)}</ul>}
+      </Card>
+    </div>
   )
 }
 
@@ -184,7 +315,7 @@ function PrinterForm({ first, onClose, onDone }: { first: PrinterInput; onClose:
         if (p.active) await call('printers.test', { id: saved.id })
         return saved
       }, p.active ? 'Printer saved. A test ticket is on its way.' : 'Printer saved')) && onDone())}>
-        <Field label="Name" hint="For example: Pizza oven, Bar, Counter"><Input required maxLength={40} value={p.name} onChange={(e) => set({ name: e.target.value })} /></Field>
+        <Field label="Name" hint="For example: Tandoor, Bar, Counter"><Input required maxLength={40} value={p.name} onChange={(e) => set({ name: e.target.value })} /></Field>
         <Field label="Connection"><Segmented label="Connection" value={p.type} onChange={(type) => set({ type })} options={[{ value: 'network', label: 'Network (LAN)' }, { value: 'system', label: windows ? 'USB or installed' : 'Installed' }, ...(windows ? [] : [{ value: 'usb' as const, label: 'USB' }]), { value: 'file', label: 'File' }]} /></Field>
         {p.type === 'network' && <div className="grid grid-cols-[1fr_7rem] gap-3"><Field label="IP address" hint="Print the printer's self-test page to find it, and keep it fixed in the router"><Input required placeholder="192.168.1.50" value={p.host} onChange={(e) => set({ host: e.target.value.trim() })} /></Field><Field label="Port"><Input inputMode="numeric" value={p.port} onChange={(e) => set({ port: Number(e.target.value.replace(/\D/g, '')) })} /></Field></div>}
         {(p.type === 'system' || p.type === 'usb') && (

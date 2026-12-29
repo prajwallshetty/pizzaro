@@ -1,0 +1,28 @@
+# docker compose up -d        (set POS_DB_PASSWORD first, in the shell or in .env)
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: pizzaro
+      POSTGRES_PASSWORD: ${POS_DB_PASSWORD:?Set POS_DB_PASSWORD to a long random text without special characters}
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U postgres -d pizzaro]
+      interval: 5s
+      retries: 20
+  pos:
+    build: .
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      DATABASE_URL: postgresql://postgres:${POS_DB_PASSWORD}@db:5432/pizzaro
+      POS_TIMEZONE: ${POS_TIMEZONE:-Asia/Kolkata}
+      CLOUD_DATABASE_URL: ${CLOUD_DATABASE_URL:-}
+      POS_CLOUD_VIEW: ${POS_CLOUD_VIEW:-}
+      POS_CLOUD_KEY: ${POS_CLOUD_KEY:-}
+    # Only this computer. Use "3000:3000" to open it to the shop network.
+    ports: ["127.0.0.1:3000:3000"]
+    # Pictures, logs and the hourly backups.
+    volumes: [data:/data]
+volumes: { db: {}, data: {} }

@@ -23,7 +23,7 @@ export function CustomerDialog({ till, onClose }: { till: Till; onClose: () => v
   const save = () =>
     submit(async () => {
       let c = customer
-      if (!c && keep && valid && x.name) c = await call('customers.save', { id: null, ...x, gstin: '', note: '', discountBps: 0 })
+      if (!c && keep && valid && x.name) c = await call('customers.save', { id: null, ...x, gstin: '', note: '', birthday: null, discountBps: 0 })
       // A standing discount is offered right away; it stays visible and can be removed.
       const discount = c?.discountBps && draft.discount.kind === 'none' ? { kind: 'customer' as const, value: 0, offerId: null } : !c && draft.discount.kind === 'customer' ? { kind: 'none' as const, value: 0, offerId: null } : draft.discount
       till.set({ customer: c, customerName: x.name, mobile: x.mobile, address: x.address, discount, points: c?.id === draft.customer?.id ? draft.points : 0 })

@@ -25,6 +25,21 @@ export async function isEmptyCloud(cloudUrl: string): Promise<boolean> {
   }
 }
 
+/** Two restaurants must never write into one cloud database: their bills would replace each other. */
+export async function checkOutlet(localUrl: string, cloudUrl: string) {
+  const [local, cloud] = [await connect(localUrl), await connect(cloudUrl)]
+  try {
+    const read = async (c: pg.Client) => (await c.query(`SELECT value FROM "Setting" WHERE id = 'outlet'`)).rows[0]?.value as string | undefined
+    // Restaurants set up before outlets had a number get one now.
+    await local.query(`INSERT INTO "Setting" VALUES ('outlet', to_jsonb(gen_random_uuid()::text)) ON CONFLICT DO NOTHING`)
+    const [mine, theirs] = [await read(local), await read(cloud)]
+    if (theirs && theirs !== mine) throw new Error('This cloud database belongs to another outlet. Every outlet needs its own.')
+    if (!theirs) await cloud.query(`INSERT INTO "Setting" VALUES ('outlet', $1)`, [JSON.stringify(mine)])
+  } finally {
+    await Promise.all([local.end(), cloud.end()])
+  }
+}
+
 /** Turn change tracking on or off. Turning it on, or `again`, queues everything that exists. */
 export async function setSync(localUrl: string, on: boolean, again = false) {
   const c = await connect(localUrl)

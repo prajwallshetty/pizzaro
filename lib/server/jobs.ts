@@ -15,12 +15,12 @@ import { inTx, type DB, type Tx } from './db'
  *      '-- someone presses Print again (failed / uncertain)
  *
  * "uncertain" is never retried automatically: the ticket may be hanging in the
- * kitchen already, and a second one means a second pizza.
+ * kitchen already, and a second one means the food is made twice.
  */
 
 const MINUTE = 60_000
 /** An old kitchen ticket must not appear by surprise after a long outage. */
-const EXPIRY: Record<PrintKind, number> = { kot: 15 * MINUTE, receipt: 10 * MINUTE, refund: 10 * MINUTE, shift: 10 * MINUTE, test: 2 * MINUTE }
+const EXPIRY: Record<PrintKind, number> = { kot: 15 * MINUTE, receipt: 10 * MINUTE, refund: 10 * MINUTE, cancel: 10 * MINUTE, shift: 10 * MINUTE, day: 12 * 60 * MINUTE, test: 2 * MINUTE }
 /** Wait after the 1st, 2nd... failed attempt. After the last one the job is "failed". */
 export const RETRY_DELAYS = [2000, 4000, 8000, 15000, 25000]
 /** Longer than any single print can take, so an older claim means a crash. */
@@ -130,7 +130,7 @@ export async function acknowledgeJob(db: Tx, id: number, didPrint: boolean) {
 }
 
 /** Manual print. Pressing it repeatedly yields one copy, not many. */
-export async function requestPrint(db: DB, orderId: number, what: { kind: 'receipt' } | { kind: 'kot'; kotId?: number } | { kind: 'refund'; refundId: number }) {
+export async function requestPrint(db: DB, orderId: number, what: { kind: 'receipt' | 'cancel' } | { kind: 'kot'; kotId?: number } | { kind: 'refund'; refundId: number }) {
   return inTx(db, async (tx) => {
     // Two quick clicks take turns here.
     const [order] = await tx.$queryRaw<{ status: string }[]>`SELECT status FROM "Order" WHERE id = ${orderId} FOR UPDATE`
@@ -152,6 +152,7 @@ export async function requestPrint(db: DB, orderId: number, what: { kind: 'recei
       }
       return queued ? 'queued' : 'already_queued'
     }
+    if (what.kind === 'cancel' && order.status !== 'cancelled') throw new AppError(409, 'NOT_CANCELLED', 'This order is not cancelled.')
     const printer = await receiptPrinter(tx)
     if (!printer) throw new AppError(409, 'NO_PRINTER', 'Set up a customer bill printer in Settings first.')
     const payload = what.kind === 'refund' ? { refundId: what.refundId } : undefined

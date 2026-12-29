@@ -6,7 +6,7 @@ import { inWords, money, pct } from '@/lib/pricing'
 import { getDb, getSettings } from '@/lib/server/db'
 import { getOrder } from '@/lib/server/orders'
 import { guard } from '@/lib/server/page'
-import { PAY_LABEL, TYPE_LABEL } from '@/lib/types'
+import { payLabel, TYPE_LABEL } from '@/lib/types'
 
 export const metadata: Metadata = { title: 'Invoice' }
 
@@ -30,7 +30,7 @@ export default async function Invoice({ params }: { params: Promise<{ id: string
         {o.status === 'cancelled' && <p className="absolute top-1/3 left-1/2 -translate-x-1/2 -rotate-12 rounded-xl border-4 border-danger px-8 py-2 text-5xl font-extrabold text-danger opacity-60">CANCELLED</p>}
         <header className="flex items-start justify-between gap-6 border-b-2 border-primary pb-6">
           <div>
-            <img src="/brand/logo.png" alt={shop.name} className="mb-3 w-52" />
+            <img src={shop.logo || s.shop.logo || '/brand/logo.png'} alt={shop.name} className="mb-3 max-h-28 w-52 object-contain object-left" />
             <p className="text-base font-bold">{shop.name}</p>
             <p className="max-w-xs whitespace-pre-line text-muted-foreground">{shop.address}</p>
             {shop.phone && <p>Phone {shop.phone}</p>}
@@ -51,7 +51,7 @@ export default async function Invoice({ params }: { params: Promise<{ id: string
           <thead><tr className="border-b text-left [&>th]:py-2 [&>th]:font-bold"><th>Item</th>{taxed && <><th>HSN</th><th className="text-right">GST</th></>}<th className="text-right">Qty</th><th className="text-right">Rate</th><th className="text-right">Amount</th></tr></thead>
           <tbody>{o.items.map((i) => (
             <tr key={i.id} className="break-inside-avoid border-b align-top [&>td]:py-2.5">
-              <td><b>{i.name}</b> {i.size}<span className="block text-muted-foreground">{[...(i.config.choices.length ? i.parts.map((p) => p.name) : []), ...i.mods.map((m) => m.name)].join(', ')}</span></td>
+              <td><b>{i.name}</b> {i.size}<span className="block text-muted-foreground">{[...(i.config.choices.length ? i.parts.map((p) => p.name) : []), ...i.mods.map((m) => m.name), ...(i.freeValue ? [`complimentary, worth ${money(i.freeValue)}`] : [])].join(', ')}</span></td>
               {taxed && <><td>{i.hsn}</td><td className="text-right">{pct(i.gstBps)}</td></>}<td className="text-right">{i.qty}</td><td className="text-right">{money(i.unitPrice)}</td><td className="text-right">{money(i.lineTotal)}</td>
             </tr>
           ))}</tbody>
@@ -63,7 +63,7 @@ export default async function Invoice({ params }: { params: Promise<{ id: string
                 <tbody>{o.taxGroups.map((g) => <tr key={g.bps} className="[&>td]:pr-5"><td>{pct(g.bps)}</td><td>{money(g.taxable)}</td><td>{money(g.cgst)}</td><td>{money(g.sgst)}</td></tr>)}</tbody></table>
             )}
             <p className="max-w-xs"><span className="text-muted-foreground">In words:</span> {inWords(o.total)}</p>
-            <p>Paid by {o.payments.map((p) => `${PAY_LABEL[p.method]} ${money(p.amount)}${p.ref && ` (${p.ref})`}`).join(', ') || 'no payment'}</p>
+            <p>Paid by {o.payments.map((p) => `${payLabel(s.payments, p.method)} ${money(p.amount)}${p.ref && ` (${p.ref})`}`).join(', ') || 'no payment'}</p>
             {o.refunds.map((r) => <p key={r.id}>Refunded {money(r.amount)} on {r.when}, credit note {r.number}</p>)}
           </div>
           <dl className="w-64 space-y-1.5">

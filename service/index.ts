@@ -1,10 +1,10 @@
-import path from 'node:path'
 import { migrate } from '../scripts/postgres.mjs'
-import { dailyBackup } from '../lib/server/backup'
-import { dataDir, getDb } from '../lib/server/db'
+import { backupNow } from '../lib/server/backup'
+import { closeDays } from '../lib/server/day'
+import { getDb, getSettings } from '../lib/server/db'
 import { heartbeat, sweep } from '../lib/server/jobs'
-import { isEmptyCloud, pushChanges, setSync } from '../lib/server/sync'
-import { localDate } from '../lib/time'
+import { checkOutlet, isEmptyCloud, pushChanges, setSync } from '../lib/server/sync'
+import { logError } from '../lib/server/log'
 import { printNext } from './worker'
 
 // The local service: a small process, separate from the web app. It takes print
@@ -28,7 +28,7 @@ async function every(ms: number, name: string, task: () => Promise<unknown>) {
       said = ''
     } catch (e) {
       const m = e instanceof Error ? e.message : String(e)
-      if (m !== said) console.error(`[${name}]`, m)
+      if (m !== said) logError(name, e)
       said = m
     }
     for (let left = ms; running && left > 0; left -= 500) await wait(Math.min(left, 500))
@@ -45,7 +45,7 @@ async function lane(id: number | null) {
       if (id !== null && !printer) break
       worked = await printNext(db, printer)
     } catch (e) {
-      console.error('[print]', e)
+      logError('print', e)
       await wait(1000)
     }
     if (!worked) await wait(POLL_MS)
@@ -62,6 +62,7 @@ async function syncCloud() {
   if (!cloud) return
   if (!prepared) {
     migrate(cloud)
+    await checkOutlet(url, cloud)
     await setSync(url, true, await isEmptyCloud(cloud))
     prepared = true
     console.log('[cloud] connected')
@@ -77,7 +78,8 @@ const loops = [
     await sweep(db)
     await openLanes()
   }),
-  every(60 * 60 * 1000, 'backup', () => dailyBackup(url, path.join(dataDir(), 'backups'), localDate(Date.now()))),
+  every(60 * 60 * 1000, 'backup', async () => backupNow(url, (await getSettings(db)).backup)),
+  every(5 * 60 * 1000, 'day report', () => closeDays(db)),
   ...(cloud ? [every(15_000, 'cloud', syncCloud)] : []),
 ]
 console.log('[print] service started')

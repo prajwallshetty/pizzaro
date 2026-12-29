@@ -1,8 +1,9 @@
 'use client'
 import { ImagePlus, Plus, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { call, send } from '@/lib/client'
+import { call } from '@/lib/client'
 import type { Menu, ProductDTO } from '@/lib/types'
+import { uploadPhoto } from '../file-input'
 import { useSubmit } from '../hooks'
 import { Button } from '../ui/button'
 import { Dialog } from '../ui/dialog'
@@ -12,14 +13,14 @@ type Slot = { name: string; options: { productId: number; sizeId: number | null;
 
 export function ProductForm({ row, combo, menu, printers, onClose, onDone }: { row: ProductDTO | null; combo: boolean; menu: Menu; printers: { id: number; name: string }[]; onClose: () => void; onDone: () => void }) {
   const [x, setX] = useState(() => ({
-    id: row?.id ?? null, categoryId: row?.categoryId ?? 0, name: row?.name ?? '', code: row?.code ?? '', image: row?.image ?? null, isVeg: row?.isVeg ?? true, allowHalf: row?.allowHalf ?? false,
+    id: row?.id ?? null, categoryId: row?.categoryId ?? 0, name: row?.name ?? '', description: row?.description ?? '', code: row?.code ?? '', image: row?.image ?? null, isVeg: row?.isVeg ?? true,
     hsn: row?.hsn ?? '', printerId: row?.printerId ?? null, available: row?.available ?? true, sort: row?.sort ?? menu.products.length, groupIds: row?.groupIds ?? [],
   }))
   const [bySize, setBySize] = useState(row ? row.price === null : false)
   const [price, setPrice] = useState<number | null>(row?.price ?? null)
   const [prices, setPrices] = useState<Record<string, number | null>>(row?.prices ?? {})
   const [gst, setGst] = useState(row?.gstBps === null || !row ? '' : String(row.gstBps / 100))
-  const [slots, setSlots] = useState<Slot[]>(row?.slots.map((s) => ({ name: s.name, options: s.options.map(({ productId, sizeId, extra }) => ({ productId, sizeId, extra })) })) ?? [{ name: 'Pizza', options: [] }, { name: 'Drink', options: [] }])
+  const [slots, setSlots] = useState<Slot[]>(row?.slots.map((s) => ({ name: s.name, options: s.options.map(({ productId, sizeId, extra }) => ({ productId, sizeId, extra })) })) ?? [{ name: 'Main', options: [] }, { name: 'Drink', options: [] }])
   const file = useRef<HTMLInputElement>(null)
   const { busy, submit } = useSubmit()
   const sized = bySize && !combo
@@ -45,7 +46,7 @@ export function ProductForm({ row, combo, menu, printers, onClose, onDone }: { r
             </button>
             <input ref={file} type="file" accept="image/*" className="hidden" onChange={(e) => {
               const f = e.target.files?.[0]
-              if (f) void submit(async () => set({ image: (await send<{ url: string }>('/api/images', await shrink(f))).url }))
+              if (f) void submit(async () => set({ image: await uploadPhoto(f) }))
             }} />
             <div className="grid flex-1 gap-4 sm:grid-cols-2">
               <Field label="Name"><Input required autoFocus maxLength={60} value={x.name} onChange={(e) => set({ name: e.target.value })} /></Field>
@@ -53,11 +54,11 @@ export function ProductForm({ row, combo, menu, printers, onClose, onDone }: { r
               <Segmented label="Veg or non-veg" className="sm:col-span-2" value={x.isVeg ? 'veg' : 'non'} onChange={(v) => set({ isVeg: v === 'veg' })} options={[{ value: 'veg', label: 'Veg' }, { value: 'non', label: 'Non-veg' }]} />
             </div>
           </div>
-          {!combo && menu.sizes.length > 0 && <Toggle label="Sold in sizes" checked={bySize} onChange={setBySize} />}
+          <Field label="Description" hint="Shown to the cashier when choosing this item"><Input maxLength={200} value={x.description} onChange={(e) => set({ description: e.target.value })} /></Field>
+          {!combo && menu.sizes.length > 0 && <Toggle label="Sold in variants" hint="For example small and large, or 250 ml and 1 litre, each with its own price" checked={bySize} onChange={setBySize} />}
           {sized ? (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">{menu.sizes.map((z) => <Field key={z.id} label={z.name}><MoneyInput value={prices[z.id] ?? null} onChange={(v) => setPrices({ ...prices, [z.id]: v })} placeholder="Not sold" /></Field>)}</div>
           ) : <Field label={combo ? 'Combo price' : 'Price'} className="max-w-xs"><MoneyInput required value={price} onChange={setPrice} /></Field>}
-          {sized && <Toggle label="Can be half of a half-and-half" checked={x.allowHalf} onChange={(allowHalf) => set({ allowHalf })} />}
 
           {combo && slots.map((s, i) => (
             <fieldset key={i} className="space-y-2 rounded-2xl bg-muted p-4">
@@ -68,7 +69,7 @@ export function ProductForm({ row, combo, menu, printers, onClose, onDone }: { r
                 return (
                   <div key={k} className="flex flex-wrap items-center gap-2">
                     <span className="min-w-32 flex-1 font-semibold">{p?.name ?? 'Removed product'}</span>
-                    {p && p.price === null && <Select aria-label="Size" className="w-36" value={o.sizeId ?? ''} onChange={(e) => change({ sizeId: Number(e.target.value) })}>{menu.sizes.filter((z) => p.prices[z.id] !== undefined).map((z) => <option key={z.id} value={z.id}>{z.name}</option>)}</Select>}
+                    {p && p.price === null && <Select aria-label="Variant" className="w-36" value={o.sizeId ?? ''} onChange={(e) => change({ sizeId: Number(e.target.value) })}>{menu.sizes.filter((z) => p.prices[z.id] !== undefined).map((z) => <option key={z.id} value={z.id}>{z.name}</option>)}</Select>}
                     <MoneyInput aria-label="Extra charge" title="Extra charge" className="w-28" value={o.extra} onChange={(v) => change({ extra: v ?? 0 })} />
                     <Button variant="ghost" size="icon" aria-label={`Remove ${p?.name}`} onClick={() => change(null)}><Trash2 /></Button>
                   </div>
@@ -84,7 +85,7 @@ export function ProductForm({ row, combo, menu, printers, onClose, onDone }: { r
           {combo && <Button variant="outline" size="sm" onClick={() => setSlots([...slots, { name: '', options: [] }])}><Plus /> Add a choice</Button>}
 
           {menu.groups.length > 0 && (
-            <fieldset><legend className="mb-2 text-sm font-semibold">Extras offered with it</legend><div className="flex flex-wrap gap-2">{menu.groups.map((g) => {
+            <fieldset><legend className="mb-2 text-sm font-semibold">Add-ons offered with it</legend><div className="flex flex-wrap gap-2">{menu.groups.map((g) => {
               const on = x.groupIds.includes(g.id)
               return <button key={g.id} type="button" aria-pressed={on} onClick={() => set({ groupIds: on ? x.groupIds.filter((i) => i !== g.id) : [...x.groupIds, g.id] })} className="h-10 rounded-full border px-4 text-sm font-semibold aria-pressed:bg-primary aria-pressed:text-white">{g.name}</button>
             })}</div></fieldset>
@@ -104,19 +105,4 @@ export function ProductForm({ row, combo, menu, printers, onClose, onDone }: { r
       </form>
     </Dialog>
   )
-}
-
-/** Make a phone photo small enough for the till. */
-async function shrink(file: File): Promise<Blob> {
-  const img = await createImageBitmap(file).catch(() => {
-    throw new Error('This file is not a photo the browser can open.')
-  })
-  const scale = Math.min(1, 600 / Math.max(img.width, img.height))
-  const c = document.createElement('canvas')
-  c.width = Math.round(img.width * scale)
-  c.height = Math.round(img.height * scale)
-  c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height)
-  const blob = (type: string) => new Promise<Blob | null>((r) => c.toBlob(r, type, 0.85))
-  const webp = await blob('image/webp')
-  return webp?.type === 'image/webp' ? webp : (await blob('image/jpeg'))!
 }

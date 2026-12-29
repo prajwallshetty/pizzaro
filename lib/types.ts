@@ -1,7 +1,7 @@
-import type { OrderType, PayMethod, PrintKind, PrintStatus, Role } from './generated/prisma/enums'
+import type { OrderType, PrintKind, PrintStatus, Role } from './generated/prisma/enums'
 import type { TaxGroup } from './pricing'
 
-export type { KitchenStatus, OrderStatus, OrderType, PayMethod, PrintKind, PrintStatus, Role, StockKind } from './generated/prisma/enums'
+export type { KitchenStatus, OrderStatus, OrderType, PrintKind, PrintStatus, Role, StockKind } from './generated/prisma/enums'
 
 export const ORDER_TYPES: OrderType[] = ['dine_in', 'takeaway', 'pickup', 'delivery']
 export const TYPE_LABEL: Record<OrderType, string> = {
@@ -10,11 +10,13 @@ export const TYPE_LABEL: Record<OrderType, string> = {
   pickup: 'Pickup',
   delivery: 'Delivery',
 }
-export const PAY_METHODS: PayMethod[] = ['cash', 'upi', 'card', 'other']
-export const PAY_LABEL: Record<PayMethod, string> = { cash: 'Cash', upi: 'UPI', card: 'Card', other: 'Other' }
-export const ROLES: Role[] = ['admin', 'manager', 'cashier', 'kitchen', 'inventory']
+/** Payment methods are set up in Settings. Only 'cash' is special: it goes through the drawer. */
+export type PayMethod = { id: string; label: string; active: boolean }
+export const payLabel = (methods: PayMethod[], id: string) => methods.find((m) => m.id === id)?.label ?? id
+export const ROLES: Role[] = ['super_admin', 'owner', 'manager', 'cashier', 'kitchen', 'inventory']
 export const ROLE_LABEL: Record<Role, string> = {
-  admin: 'Admin',
+  super_admin: 'Super admin',
+  owner: 'Owner',
   manager: 'Manager',
   cashier: 'Cashier',
   kitchen: 'Kitchen staff',
@@ -23,24 +25,26 @@ export const ROLE_LABEL: Record<Role, string> = {
 export const PRINT_LABEL: Record<PrintKind, string> = {
   kot: 'KOT',
   receipt: 'Customer bill',
-  refund: 'Refund slip',
+  refund: 'Refund receipt',
+  cancel: 'Cancellation slip',
   shift: 'Shift report',
+  day: 'Day report',
   test: 'Test print',
 }
 
 export type SizeDTO = { id: number; name: string; short: string; sort: number; active: boolean }
-export type CategoryDTO = { id: number; name: string; parentId: number | null; printerId: number | null; sort: number; active: boolean }
+export type CategoryDTO = { id: number; name: string; parentId: number | null; printerId: number | null; sort: number; available: boolean; active: boolean }
 export type SlotDTO = { id: number; name: string; options: { id: number; productId: number; sizeId: number | null; extra: number }[] }
 export type ProductDTO = {
   id: number
   categoryId: number
   name: string
+  description: string
   code: string | null
   image: string | null
   isVeg: boolean
   isCombo: boolean
-  allowHalf: boolean
-  /** Sold at one price, or null when sold in sizes (see prices, keyed by size id). */
+  /** Sold at one price, or null when sold in variants (see prices, keyed by variant id). */
   price: number | null
   prices: Record<string, number>
   gstBps: number | null
@@ -74,6 +78,9 @@ export type OfferDTO = {
   startsOn: string | null
   endsOn: string | null
   days: number[]
+  /** It is a coupon: only works with its code, which is not sent to the tills. */
+  hasCode: boolean
+  birthdayDays: number | null
   active: boolean
   sort: number
 }
@@ -84,23 +91,23 @@ export type CartLine = {
   itemId?: number
   productId: number
   sizeId: number | null
-  /** Second half of a half-and-half pizza. */
-  halfId: number | null
   modIds: number[]
   /** Combo: the chosen option id for each slot, in slot order. */
   choices: number[]
   note: string
+  /** Complimentary: made and served, but not charged. */
+  free: boolean
   qty: number
 }
-/** What a line is made of, for the kitchen and for stock. share is 0.5 for a half. */
-export type Part = { productId: number; sizeId: number | null; name: string; share: number }
+/** What a line is made of, for the kitchen and for stock. */
+export type Part = { productId: number; sizeId: number | null; name: string }
 export type Mod = { id: number; name: string; price: number }
 
-export type DiscountChoice = { kind: 'none' | 'percent' | 'flat' | 'offer' | 'customer'; value: number; offerId: number | null }
+export type DiscountChoice = { kind: 'none' | 'percent' | 'flat' | 'offer' | 'customer'; value: number; offerId: number | null; code?: string }
 
 export type KotLine = { qty: number; name: string; size: string; mods: string[]; parts: string[]; note: string; printerId: number | null; amount: number }
 
-export type ShopInfo = { name: string; address: string; phone: string; gstin: string; fssai: string }
+export type ShopInfo = { logo?: string; name: string; address: string; phone: string; gstin: string; fssai: string }
 
 export type OrderItemDTO = {
   id: number
@@ -114,6 +121,8 @@ export type OrderItemDTO = {
   qty: number
   sentQty: number
   unitPrice: number
+  /** For complimentary items: the normal price of one. */
+  freeValue: number
   lineTotal: number
   gstBps: number
   hsn: string | null
@@ -127,7 +136,7 @@ export type RefundDTO = {
   taxable: number
   cgst: number
   sgst: number
-  method: PayMethod
+  method: string
   reason: string
   items: { itemId: number; name: string; qty: number; amount: number }[]
   userName: string
@@ -143,7 +152,7 @@ export type OrderDTO = {
   status: 'held' | 'open' | 'confirmed' | 'cancelled'
   kitchenStatus: 'none' | 'queued' | 'preparing' | 'ready' | 'completed'
   tableName: string
-  customer: { id: number; name: string; mobile: string; points: number; discountBps: number; gstin: string } | null
+  customer: { id: number; name: string; mobile: string; points: number; discountBps: number; gstin: string; birthday: string | null } | null
   customerName: string
   mobile: string
   address: string
@@ -151,6 +160,7 @@ export type OrderDTO = {
   subtotal: number
   discountChoice: DiscountChoice
   discountLabel: string
+  couponCode: string
   billDiscount: number
   points: number
   pointsDiscount: number
@@ -174,8 +184,9 @@ export type OrderDTO = {
   cancelledWhen: string | null
   cancelReason: string | null
   cancelledBy: string | null
+  mergedIntoId: number | null
   items: OrderItemDTO[]
-  payments: { method: PayMethod; amount: number; ref: string }[]
+  payments: { method: string; amount: number; ref: string }[]
   refunds: RefundDTO[]
 }
 

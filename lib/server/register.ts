@@ -1,23 +1,24 @@
 import { rupees } from '../pricing'
 import { AppError } from '../errors'
 import { businessDate, formatWhen } from '../time'
-import { PAY_METHODS, type PayMethod } from '../types'
 import { audit, getSettings, inTx, isUniqueError, type Actor, type DB, type Prisma, type Tx } from './db'
 import { enqueue, receiptPrinter } from './jobs'
 
 export type ShiftSummary = {
   bills: number
   sales: number
-  payments: { method: PayMethod; amount: number }[]
-  refunds: { method: PayMethod; amount: number }[]
+  payments: { method: string; amount: number }[]
+  refunds: { method: string; amount: number }[]
   cancelled: { count: number; amount: number }
   cashIn: number
   cashOut: number
+  /** Taken by the owner or to the bank. Missing in shifts from older versions, where it was part of cash out. */
+  withdrawn?: number
   cashExpenses: number
   expectedCash: number
 }
 
-/** Everything that happened in a shift. Cash expected = opening + cash sales + in - out - expenses - cash refunds. */
+/** Everything that happened in a shift. Cash expected = opening + cash sales + in - out - withdrawn - expenses - cash refunds. */
 export async function shiftSummary(db: Tx, shift: { id: number; openingCash: number }): Promise<ShiftSummary> {
   const paid = { shiftId: shift.id, order: { status: 'confirmed' as const } }
   const bills = await db.order.aggregate({ where: { shiftId: shift.id, status: 'confirmed' }, _count: true, _sum: { total: true } })
@@ -26,17 +27,20 @@ export async function shiftSummary(db: Tx, shift: { id: number; openingCash: num
   const cancelled = await db.order.aggregate({ where: { shiftId: shift.id, status: 'cancelled' }, _count: true, _sum: { total: true } })
   const moves = await db.cashMove.findMany({ where: { shiftId: shift.id } })
   const expenses = await db.expense.aggregate({ where: { shiftId: shift.id, voidedAt: null }, _sum: { amount: true } })
-  const by = (rows: { method: PayMethod; _sum: { amount: number | null } }[]) =>
-    PAY_METHODS.map((method) => ({ method, amount: rows.find((r) => r.method === method)?._sum.amount ?? 0 }))
+  const { payments: methods } = await getSettings(db)
+  const by = (rows: { method: string; _sum: { amount: number | null } }[]) =>
+    [...new Set([...methods.filter((m) => m.active).map((m) => m.id), ...rows.map((r) => r.method)])].map((method) => ({ method, amount: rows.find((r) => r.method === method)?._sum.amount ?? 0 }))
   const p = by(payments)
   const r = by(refunds)
+  const cash = (rows: { method: string; amount: number }[]) => rows.find((x) => x.method === 'cash')?.amount ?? 0
   const cashIn = moves.filter((m) => m.amount > 0).reduce((a, m) => a + m.amount, 0)
-  const cashOut = -moves.filter((m) => m.amount < 0).reduce((a, m) => a + m.amount, 0)
+  const withdrawn = -moves.filter((m) => m.withdrawal).reduce((a, m) => a + m.amount, 0)
+  const cashOut = -moves.filter((m) => m.amount < 0 && !m.withdrawal).reduce((a, m) => a + m.amount, 0)
   const cashExpenses = expenses._sum.amount ?? 0
   return {
     bills: bills._count, sales: bills._sum.total ?? 0, payments: p, refunds: r,
-    cancelled: { count: cancelled._count, amount: cancelled._sum.total ?? 0 }, cashIn, cashOut, cashExpenses,
-    expectedCash: shift.openingCash + p[0].amount + cashIn - cashOut - cashExpenses - r[0].amount,
+    cancelled: { count: cancelled._count, amount: cancelled._sum.total ?? 0 }, cashIn, cashOut, withdrawn, cashExpenses,
+    expectedCash: shift.openingCash + cash(p) + cashIn - cashOut - withdrawn - cashExpenses - cash(r),
   }
 }
 
@@ -45,7 +49,7 @@ export async function currentShift(db: Tx) {
   if (!shift) return null
   return {
     id: shift.id, openedBy: shift.openedBy, openedWhen: formatWhen(shift.openedAt), openingCash: shift.openingCash, businessDate: shift.businessDate,
-    moves: shift.moves.map((m) => ({ id: m.id, amount: m.amount, reason: m.reason, userName: m.userName, when: formatWhen(m.at) })),
+    moves: shift.moves.map((m) => ({ id: m.id, amount: m.amount, withdrawal: m.withdrawal, reason: m.reason, userName: m.userName, when: formatWhen(m.at) })),
     summary: await shiftSummary(db, shift),
   }
 }
@@ -72,12 +76,12 @@ async function lockShift(tx: Tx) {
   return shift
 }
 
-export const moveCash = (db: DB, amount: number, reason: string, who: Actor) =>
+export const moveCash = (db: DB, amount: number, reason: string, who: Actor, withdrawal = false) =>
   inTx(db, async (tx) => {
     const shift = await lockShift(tx)
     if (amount < 0 && -amount > (await shiftSummary(tx, shift)).expectedCash) throw new AppError(409, 'NOT_ENOUGH', 'There is not that much cash in the drawer.')
-    await tx.cashMove.create({ data: { shiftId: shift.id, amount, reason, userName: who.name } })
-    await audit(tx, who, 'cash.move', `${rupees(Math.abs(amount))} cash ${amount > 0 ? 'in' : 'out'}: ${reason}`)
+    await tx.cashMove.create({ data: { shiftId: shift.id, amount, withdrawal: withdrawal && amount < 0, reason, userName: who.name } })
+    await audit(tx, who, 'cash.move', `${rupees(Math.abs(amount))} cash ${amount > 0 ? 'in' : withdrawal ? 'withdrawn' : 'out'}: ${reason}`)
   })
 
 export const closeShift = (db: DB, countedCash: number, note: string, who: Actor) =>
@@ -95,17 +99,18 @@ export const closeShift = (db: DB, countedCash: number, note: string, who: Actor
     return shift.id
   })
 
-export type ExpenseInput = { date: string | null; category: string; amount: number; method: PayMethod; note: string; fromDrawer: boolean }
+export type ExpenseInput = { date: string | null; category: string; amount: number; method: string; note: string; receipt?: string | null; fromDrawer: boolean }
 
 export const addExpense = (db: DB, x: ExpenseInput, who: Actor, now = Date.now()) =>
   inTx(db, async (tx) => {
     const s = await getSettings(tx)
     const today = businessDate(now, s.numbering.dayStartHour)
+    if (!s.payments.some((m) => m.id === x.method)) throw new AppError(400, 'PAYMENTS', 'Unknown payment method.')
     // Cash from the drawer always belongs to the shift that is open now.
     const shift = x.method === 'cash' && x.fromDrawer ? await lockShift(tx) : null
     if (shift && x.amount > (await shiftSummary(tx, shift)).expectedCash) throw new AppError(409, 'NOT_ENOUGH', 'There is not that much cash in the drawer.')
     await tx.expense.create({
-      data: { businessDate: shift ? today : (x.date ?? today), category: x.category, amount: x.amount, method: x.method, note: x.note, shiftId: shift?.id, userName: who.name },
+      data: { businessDate: shift ? today : (x.date ?? today), category: x.category, amount: x.amount, method: x.method, note: x.note, receipt: x.receipt, shiftId: shift?.id, userName: who.name },
     })
     await audit(tx, who, 'expense.add', `${x.category} ${rupees(x.amount)}${x.note && `: ${x.note}`}`)
   })

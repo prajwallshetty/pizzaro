@@ -6,7 +6,7 @@ import { Toaster } from 'sonner'
 // Every page shows live data from the shop database.
 export const dynamic = 'force-dynamic'
 
-export const metadata: Metadata = { title: { default: 'PizzaPOS', template: '%s | PizzaPOS' } }
+export const metadata: Metadata = { title: { default: 'PIZZARO POS', template: '%s | PIZZARO POS' } }
 export const viewport: Viewport = { themeColor: '#eef0f4', colorScheme: 'light' }
 
 export default function Layout({ children }: { children: React.ReactNode }) {

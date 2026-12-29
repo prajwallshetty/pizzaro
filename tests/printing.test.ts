@@ -1,7 +1,7 @@
 import net from 'node:net'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { encodeDoc } from '@/lib/print/encode'
-import { docText, receiptDoc } from '@/lib/print/layout'
+import { cancelDoc, docText, receiptDoc } from '@/lib/print/layout'
 import { claimNext, jobsForOrder, printStatus, requestPrint, retryJob, RETRY_DELAYS, STALE_CLAIM_MS, sweep } from '@/lib/server/jobs'
 import { cancelOrder, saveOrder } from '@/lib/server/orders'
 import { getSettings } from '@/lib/server/db'
@@ -149,11 +149,25 @@ describe('queue', () => {
 })
 
 describe('receipt', () => {
+  it('prints a cancellation slip, the shop\'s own logo and custom titles', async () => {
+    const o = await sell(shop, [shop.line('Cola')])
+    const { cancelOrder } = await import('@/lib/server/orders')
+    const c = await cancelOrder(shop.db, { orderId: o.id, reason: 'Wrong item entered', restock: true }, shop.who, 'Boss', true, NOON)
+    expect(await shop.db.printJob.count({ where: { orderId: o.id, kind: 'cancel' } })).toBe(1)
+    const s = await getSettings(shop.db)
+    s.cancelSlip = { ...s.cancelSlip, title: 'VOID BILL', footer: 'Ask for the manager' }
+    const slip = cancelDoc(c, s, 32)
+    for (const t of ['VOID BILL', o.invoiceNo!, 'Wrong item entered', 'Boss', 'Ask for the manager']) expect(docText(slip, 32)).toContain(t)
+    expect(Math.max(...docText(slip, 32).split('\n').map((l) => l.length))).toBeLessThanOrEqual(32)
+    const own = { width: 384, height: 16, bits: Buffer.alloc(48 * 16, 0xaa).toString('base64') }
+    expect(encodeDoc(receiptDoc(c, s, 48, { logo: own }), 48).includes(Buffer.alloc(48 * 16, 0xaa))).toBe(true)
+  })
+
   it.each([32, 42, 48])('fits %i columns in every template, with the logo on top', async (columns) => {
     const s = await getSettings(shop.db)
-    const o = await sell(shop, [shop.line('Mushroom Truffle', { s: 'L', halfId: shop.id('Chicken Supreme'), modIds: [shop.mod('Cheese Burst')], qty: 12 })])
+    const o = await sell(shop, [shop.line('Mushroom Truffle', { s: 'L', modIds: [shop.mod('Cheese Burst')], qty: 12 })])
     for (const template of ['standard', 'compact', 'detailed'] as const) {
-      const doc = receiptDoc(o, { ...s, receipt: { ...s.receipt, template } }, columns)
+      const doc = receiptDoc({ ...o, shop: { ...o.shop!, name: 'Pizzaro' } }, { ...s, receipt: { ...s.receipt, template } }, columns)
       expect(Math.max(...docText(doc, columns).split('\n').map((l) => l.length))).toBeLessThanOrEqual(columns)
       expect(docText(doc, columns)).toContain('TOTAL')
       expect(encodeDoc(doc, columns).includes(Buffer.from([0x1d, 0x76, 0x30, 0, 48, 0]))).toBe(template !== 'compact')

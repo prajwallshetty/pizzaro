@@ -1,29 +1,27 @@
 'use client'
-import { ArrowDownToLine, ArrowUpFromLine, Lock, Plus, Printer, Trash2, Unlock } from 'lucide-react'
+import { ArrowDownToLine, ArrowUpFromLine, HandCoins, Lock, Printer, Unlock } from 'lucide-react'
 import { useState } from 'react'
 import { call } from '@/lib/client'
-import { can } from '@/lib/perms'
 import { money, rupees } from '@/lib/pricing'
 import type { CurrentShift } from '@/lib/server/register'
-import { PAY_LABEL, PAY_METHODS, type PayMethod } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { useAction, useSubmit } from './hooks'
 import { Button } from './ui/button'
 import { Badge, Card, CardTitle, Empty, Loading, PageHead, td, th } from './ui/card'
 import { Dialog } from './ui/dialog'
-import { Field, Input, MoneyInput, Segmented, Select, Toggle } from './ui/form'
-import { useUser } from './user'
+import { Field, Input, MoneyInput } from './ui/form'
+import { useMethods, useUser } from './user'
+import { can } from '@/lib/perms'
 
 export const Diff = ({ v }: { v: number }) => <Badge tone={v === 0 ? 'good' : v < 0 ? 'bad' : 'warn'} className="num">{v === 0 ? 'Exact' : `${rupees(Math.abs(v))} ${v < 0 ? 'short' : 'over'}`}</Badge>
 
-export function Register({ today, monthStart, categories, cloud }: { today: string; monthStart: string; categories: string[]; cloud: boolean }) {
+export function Register({ cloud }: { cloud: boolean }) {
   const user = useUser()
   const { data, error, reload } = useAction('register.get', {}, 15_000)
-  const [range, setRange] = useState({ from: monthStart, to: today })
-  const expenses = useAction('expenses.list', range)
-  const [open, setOpen] = useState<null | 'open' | 'in' | 'out' | 'close' | 'expense'>(null)
+  const { label } = useMethods()
+  const [open, setOpen] = useState<null | 'open' | 'in' | 'out' | 'take' | 'close'>(null)
   const { busy, submit } = useSubmit()
-  const done = () => (setOpen(null), void reload(), void expenses.reload())
+  const done = () => (setOpen(null), void reload())
   if (!data) return error ? <Empty title="Could not load the register">{error}</Empty> : <Loading />
   const c = data.current
   return (
@@ -33,6 +31,7 @@ export function Register({ today, monthStart, categories, cloud }: { today: stri
           <>
             <Button variant="outline" onClick={() => setOpen('in')}><ArrowDownToLine /> Cash in</Button>
             <Button variant="outline" onClick={() => setOpen('out')}><ArrowUpFromLine /> Cash out</Button>
+            <Button variant="outline" onClick={() => setOpen('take')}><HandCoins /> Withdraw</Button>
             <Button onClick={() => setOpen('close')}><Lock /> Close register</Button>
           </>
         ) : <Button onClick={() => setOpen('open')}><Unlock /> Open register</Button>)}
@@ -48,39 +47,18 @@ export function Register({ today, monthStart, categories, cloud }: { today: stri
             <Card>
               <CardTitle title="How it adds up" />
               <dl className="num space-y-2 text-sm">
-                {([['Opening cash', c.openingCash], ['Cash sales', c.summary.payments[0].amount], ['Cash in', c.summary.cashIn], ['Cash out', -c.summary.cashOut], ['Cash expenses', -c.summary.cashExpenses], ['Cash refunds', -c.summary.refunds[0].amount]] as const).map(([l, v]) => <div key={l} className="flex justify-between"><dt className="text-muted-foreground">{l}</dt><dd className="font-bold">{money(v + 0)}</dd></div>)}
+                {([['Opening cash', c.openingCash], ['Cash sales', cash(c.summary.payments)], ['Cash in', c.summary.cashIn], ['Cash out', -c.summary.cashOut], ['Withdrawn', -(c.summary.withdrawn ?? 0)], ['Cash expenses', -c.summary.cashExpenses], ['Cash refunds', -cash(c.summary.refunds)]] as const).map(([l, v]) => <div key={l} className="flex justify-between"><dt className="text-muted-foreground">{l}</dt><dd className="font-bold">{money(v + 0)}</dd></div>)}
               </dl>
             </Card>
             <Card>
               <CardTitle title="Other payments" hint="Check these against the QR and card machine" />
               <dl className="num space-y-2 text-sm">
-                {c.summary.payments.slice(1).map((p, i) => <div key={p.method} className="flex justify-between"><dt className="text-muted-foreground">{PAY_LABEL[p.method]}</dt><dd className="font-bold">{money(p.amount)}{c.summary.refunds[i + 1].amount > 0 && ` (${money(c.summary.refunds[i + 1].amount)} refunded)`}</dd></div>)}
+                {c.summary.payments.filter((p) => p.method !== 'cash').map((p) => { const back = c.summary.refunds.find((r) => r.method === p.method)?.amount ?? 0; return <div key={p.method} className="flex justify-between"><dt className="text-muted-foreground">{label(p.method)}</dt><dd className="font-bold">{money(p.amount)}{back > 0 && ` (${money(back)} refunded)`}</dd></div> })}
               </dl>
               {c.moves.length > 0 && <ul className="mt-4 max-h-36 space-y-1.5 overflow-y-auto border-t pt-3 text-sm">{c.moves.map((m) => <li key={m.id} className="flex justify-between gap-3"><span>{m.reason} <span className="text-muted-foreground">{m.userName}</span></span><b className="num">{money(m.amount)}</b></li>)}</ul>}
             </Card>
           </div>
         )}
-        <Card>
-          <CardTitle title="Expenses" hint={expenses.data ? `${rupees(expenses.data.reduce((a, e) => a + e.amount, 0))} in this period` : undefined}>
-            <div className="flex flex-wrap justify-end gap-2">
-              <Input type="date" aria-label="From" className="w-40" value={range.from} onChange={(e) => e.target.value && setRange({ ...range, from: e.target.value })} />
-              <Input type="date" aria-label="To" className="w-40" value={range.to} onChange={(e) => e.target.value && setRange({ ...range, to: e.target.value })} />
-              {!cloud && <Button onClick={() => setOpen('expense')}><Plus /> Add expense</Button>}
-            </div>
-          </CardTitle>
-          {!expenses.data?.length ? <Empty title="No expenses in this period">Record gas, rent, salaries and small purchases here.</Empty> : (
-            <div className="overflow-x-auto"><table className="w-full min-w-[36rem] text-sm">
-              <thead><tr className="border-b">{['Date', 'Category', 'Note', 'Paid by', 'Recorded by'].map((h) => <th key={h} className={th}>{h}</th>)}<th className={`${th} text-right`}>Amount</th><th /></tr></thead>
-              <tbody>{expenses.data.map((e) => (
-                <tr key={e.id} className="border-b last:border-0">
-                  <td className={`${td} num`}>{e.date}</td><td className={`${td} font-bold`}>{e.category}</td><td className={td}>{e.note}</td><td className={td}>{PAY_LABEL[e.method]}{e.fromDrawer && ', from drawer'}</td><td className={td}>{e.userName}</td>
-                  <td className={`${td} num text-right font-bold`}>{money(e.amount)}</td>
-                  <td className="w-12">{!cloud && can(user.role, 'expenses.void') && <button aria-label={`Remove ${e.category} ${money(e.amount)}`} disabled={busy} className="grid size-9 place-items-center rounded-full hover:bg-danger-soft hover:text-danger" onClick={() => window.confirm(`Remove this ${e.category} expense of ${rupees(e.amount)}?`) && submit(() => call('expenses.void', { id: e.id }), 'Expense removed').then(done)}><Trash2 className="size-4" /></button>}</td>
-                </tr>
-              ))}</tbody>
-            </table></div>
-          )}
-        </Card>
         <Card>
           <CardTitle title="Past shifts" />
           {!data.past.length ? <Empty title="No closed shifts yet" /> : (
@@ -95,11 +73,11 @@ export function Register({ today, monthStart, categories, cloud }: { today: stri
             </table></div>
           )}
         </Card>
+        {can(user, 'reports') && <Days cloud={cloud} />}
       </div>
       {open === 'open' && <OpenForm suggest={data.lastCounted} onClose={() => setOpen(null)} onDone={done} />}
-      {(open === 'in' || open === 'out') && <MoveForm out={open === 'out'} onClose={() => setOpen(null)} onDone={done} />}
+      {(open === 'in' || open === 'out' || open === 'take') && <MoveForm kind={open} onClose={() => setOpen(null)} onDone={done} />}
       {open === 'close' && c && <CloseForm c={c} onClose={() => setOpen(null)} onDone={done} />}
-      {open === 'expense' && <ExpenseForm today={today} categories={categories} shiftOpen={!!c} onClose={() => setOpen(null)} onDone={done} />}
     </>
   )
 }
@@ -117,15 +95,15 @@ function OpenForm({ suggest, onClose, onDone }: FormProps & { suggest: number | 
     </Dialog>
   )
 }
-function MoveForm({ out, onClose, onDone }: FormProps & { out: boolean }) {
+function MoveForm({ kind, onClose, onDone }: FormProps & { kind: 'in' | 'out' | 'take' }) {
   const [amount, setAmount] = useState<number | null>(null)
   const [reason, setReason] = useState('')
   const { busy, submit } = useSubmit()
   return (
-    <Dialog open onClose={onClose} title={out ? 'Take cash out' : 'Put cash in'} className="sm:max-w-sm">
-      <form className="space-y-4 p-6" onSubmit={async (e) => (e.preventDefault(), (await submit(() => call('register.move', { amount: amount ?? 0, out, reason }), out ? 'Cash out saved' : 'Cash in saved')) && onDone())}>
+    <Dialog open onClose={onClose} title={{ in: 'Put cash in', out: 'Take cash out', take: 'Withdraw cash' }[kind]} className="sm:max-w-sm">
+      <form className="space-y-4 p-6" onSubmit={async (e) => (e.preventDefault(), (await submit(() => call('register.move', { amount: amount ?? 0, out: kind !== 'in', withdrawal: kind === 'take', reason }), { in: 'Cash in saved', out: 'Cash out saved', take: 'Withdrawal saved' }[kind])) && onDone())}>
         <Field label="Amount"><MoneyInput autoFocus value={amount} onChange={setAmount} /></Field>
-        <Field label="What for" hint={out ? 'For example: to the bank. Use Add expense for things you bought.' : 'For example: change from the bank'}><Input value={reason} maxLength={100} onChange={(e) => setReason(e.target.value)} /></Field>
+        <Field label={kind === 'take' ? 'Who takes it, or where it goes' : 'What for'} hint={{ in: 'For example: change from the bank', out: 'For example: change for the delivery rider. Things you buy belong under Expenses.', take: 'For example: owner, or bank deposit' }[kind]}><Input value={reason} maxLength={100} onChange={(e) => setReason(e.target.value)} /></Field>
         <Button type="submit" className="w-full" disabled={busy || !amount || reason.trim().length < 3}>Save</Button>
       </form>
     </Dialog>
@@ -157,24 +135,53 @@ function CloseForm({ c, onClose, onDone }: FormProps & { c: CurrentShift }) {
     </Dialog>
   )
 }
-function ExpenseForm({ today, categories, shiftOpen, onClose, onDone }: FormProps & { today: string; categories: string[]; shiftOpen: boolean }) {
-  const [x, setX] = useState({ date: today, category: categories[0], note: '', method: 'cash' as PayMethod, fromDrawer: shiftOpen })
-  const [amount, setAmount] = useState<number | null>(null)
+
+const cash = (rows: { method: string; amount: number }[]) => rows.find((r) => r.method === 'cash')?.amount ?? 0
+
+/** One report per business day, made by itself when the day is over. */
+function Days({ cloud }: { cloud: boolean }) {
+  const { data } = useAction('days.list', {})
+  const [open, setOpen] = useState<string | null>(null)
   const { busy, submit } = useSubmit()
-  const drawer = x.method === 'cash' && x.fromDrawer
   return (
-    <Dialog open onClose={onClose} title="Add expense">
-      <form className="space-y-4 overflow-y-auto p-6" onSubmit={async (e) => (e.preventDefault(), (await submit(() => call('expenses.add', { ...x, amount: amount ?? 0 }), 'Expense saved')) && onDone())}>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Amount"><MoneyInput autoFocus value={amount} onChange={setAmount} /></Field>
-          <Field label="Category"><Select value={x.category} onChange={(e) => setX({ ...x, category: e.target.value })}>{categories.map((c) => <option key={c}>{c}</option>)}</Select></Field>
+    <Card>
+      <CardTitle title="Day reports" hint="Made automatically after closing time, over all shifts of the day" />
+      {!data ? <Loading /> : !data.length ? <Empty title="No day has ended yet">The first report appears after the first full day.</Empty> : (
+        <div className="overflow-x-auto"><table className="num w-full min-w-[36rem] text-sm">
+          <thead><tr className="border-b">{['Day', 'Bills', 'Sales', 'After refunds', 'Cash difference', ''].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
+          <tbody>{data.map((d) => (
+            <tr key={d.date} className="border-b last:border-0">
+              <td className={td}><button className="font-bold underline" onClick={() => setOpen(d.date)}>{d.date}</button></td><td className={td}>{d.bills}</td><td className={td}>{money(d.sales)}</td><td className={td}>{money(d.net)}</td><td className={td}><Diff v={d.difference} /></td>
+              <td>{!cloud && <button aria-label={`Print the report of ${d.date}`} disabled={busy} className="grid size-9 place-items-center rounded-full hover:bg-muted" onClick={() => submit(() => call('days.print', { date: d.date }), 'Sent to the printer')}><Printer className="size-4" /></button>}</td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+      )}
+      {open && <DayDialog date={open} onClose={() => setOpen(null)} />}
+    </Card>
+  )
+}
+function DayDialog({ date, onClose }: { date: string; onClose: () => void }) {
+  const { data: d } = useAction('days.get', { date })
+  const { label } = useMethods()
+  const list = (title: string, rows: [string, string][]) => rows.length > 0 && (
+    <section><h3 className="mb-1.5 text-sm font-bold">{title}</h3><dl className="num space-y-1 text-sm">{rows.map(([l, v]) => <div key={l} className="flex justify-between gap-3"><dt className="text-muted-foreground">{l}</dt><dd className="font-semibold">{v}</dd></div>)}</dl></section>
+  )
+  return (
+    <Dialog open onClose={onClose} title={`Day report, ${date}`} className="sm:max-w-3xl">
+      {!d ? <Loading /> : (
+        <div className="grid items-start gap-6 overflow-y-auto p-6 sm:grid-cols-2">
+          {list('Sales', [['Bills', String(d.bills)], ['Before discount', money(d.gross)], ['Discounts', money(-d.discount)], ['Taxable', money(d.taxable)], ['CGST', money(d.cgst)], ['SGST', money(d.sgst)], ['Total', money(d.sales)], ['Refunded', money(-d.refunded)], ['After refunds', money(d.net)], ['Average bill', money(d.average)]])}
+          {list('Payments', d.payments.map((p) => [label(p.method), money(p.amount) + (p.refunded ? ` (${money(p.refunded)} back)` : '')]))}
+          {list('Categories', d.categories.map((c) => [`${c.name}, ${c.count}`, money(c.amount)]))}
+          {list('Best sellers', d.top.map((c) => [`${c.name}, ${c.count}`, money(c.amount)]))}
+          {list('Cashiers', d.cashiers.map((c) => [`${c.name}, ${c.count} bills`, money(c.amount)]))}
+          {list('Order types', d.types.map((c) => [`${c.name}, ${c.count} bills`, money(c.amount)]))}
+          {list('Expenses', d.expenses.map((e) => [e.category, money(e.amount)]))}
+          {list('Cancelled and given away', [[`Cancelled, ${d.cancelled.count}`, money(d.cancelled.amount)], ['Complimentary, worth', money(d.free)]])}
+          {list('Shifts', d.shifts.map((s) => [`${s.opened} to ${s.closed ?? 'open'}, ${s.by}`, s.counted === null ? 'Not counted' : `${money(s.counted)} of ${money(s.expected)}`]))}
         </div>
-        <Field label="Note"><Input value={x.note} maxLength={200} onChange={(e) => setX({ ...x, note: e.target.value })} /></Field>
-        <Segmented label="Paid by" value={x.method} onChange={(method) => setX({ ...x, method })} options={PAY_METHODS.map((value) => ({ value, label: PAY_LABEL[value] }))} />
-        {x.method === 'cash' && shiftOpen && <Toggle label="Taken from the cash drawer" hint="Lowers the cash expected at closing" checked={x.fromDrawer} onChange={(fromDrawer) => setX({ ...x, fromDrawer })} />}
-        {!drawer && <Field label="Date"><Input type="date" max={today} value={x.date} onChange={(e) => setX({ ...x, date: e.target.value })} /></Field>}
-        <Button type="submit" className="w-full" disabled={busy || !amount}>Save expense</Button>
-      </form>
+      )}
     </Dialog>
   )
 }

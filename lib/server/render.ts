@@ -1,8 +1,9 @@
 import { encodeDoc } from '../print/encode'
-import { docText, kotDoc, receiptDoc, refundDoc, shiftDoc, testDoc, type Doc, type ShiftReport } from '../print/layout'
-import { formatWhen } from '../time'
+import { cancelDoc, dayDoc, docText, kotDoc, receiptDoc, refundDoc, shiftDoc, testDoc, type Doc, type ShiftReport } from '../print/layout'
+import { dayLabel, formatWhen } from '../time'
 import type { KotLine, PrintKind } from '../types'
-import { getSettings, type Prisma, type Tx } from './db'
+import { getLogo, getSettings, type Prisma, type Tx } from './db'
+import { dayReport } from './day'
 import { getOrder } from './orders'
 import { shiftSummary, type ShiftSummary } from './register'
 
@@ -20,6 +21,7 @@ export async function shiftReport(db: Tx, id: number): Promise<ShiftReport> {
 /** Build the ticket for a job from the stored records and the current layout settings. */
 export async function renderJob(db: Tx, job: Job, printer: { name: string; columns: number }): Promise<Doc> {
   const s = await getSettings(db)
+  const logo = s.shop.logo ? await getLogo(db) : null
   const reprint = job.isReprint
   switch (job.kind) {
     case 'kot': {
@@ -27,21 +29,27 @@ export async function renderJob(db: Tx, job: Job, printer: { name: string; colum
       const o = kot.order
       return kotDoc(
         {
-          shop: s.shop.name, orderNo: o.orderNo, number: kot.number, kind: kot.kind, type: o.type, tableName: o.tableName, customer: o.customerName,
+          shop: s.shop.name, title: s.kot.title, orderNo: o.orderNo, number: kot.number, kind: kot.kind, type: o.type, tableName: o.tableName, customer: s.kot.showCustomer ? o.customerName : '',
           when: formatWhen(kot.at), note: kot.note, lines: (job.payload as { lines: KotLine[] }).lines, reprint, showPrices: s.kot.showPrices,
         },
         printer.columns,
       )
     }
     case 'receipt':
-      return receiptDoc(await getOrder(db, job.orderId!), s, printer.columns, { reprint })
+      return receiptDoc(await getOrder(db, job.orderId!), s, printer.columns, { reprint, logo })
+    case 'cancel':
+      return cancelDoc(await getOrder(db, job.orderId!), s, printer.columns, { reprint, logo })
     case 'refund': {
       const o = await getOrder(db, job.orderId!)
       const r = o.refunds.find((x) => x.id === (job.payload as { refundId: number }).refundId)!
-      return refundDoc(o, r, s, printer.columns, { reprint })
+      return refundDoc(o, r, s, printer.columns, { reprint, logo })
     }
     case 'shift':
       return shiftDoc(await shiftReport(db, (job.payload as { shiftId: number }).shiftId), s, printer.columns)
+    case 'day': {
+      const { date } = job.payload as { date: string }
+      return dayDoc(await dayReport(db, date), `${dayLabel(date)} ${date.slice(0, 4)}`, s, printer.columns)
+    }
     case 'test':
       return testDoc(printer.name, printer.columns, formatWhen(job.createdAt))
   }

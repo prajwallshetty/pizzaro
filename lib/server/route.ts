@@ -3,13 +3,14 @@ import { AppError } from '../errors'
 import { can, type Perm } from '../perms'
 import { isCloudView, sessionUser, type SessionUser } from './auth'
 import { getDb, type DB } from './db'
+import { logError } from './log'
 
 const fail = (status: number, code: string, message: string, data?: unknown) => Response.json({ error: { code, message, data } }, { status })
 
 export async function allow(db: DB, perm: Perm): Promise<SessionUser> {
   const user = await sessionUser(db)
   if (!user) throw new AppError(401, 'SIGNED_OUT', 'Please sign in again.')
-  if (!can(user.role, perm)) throw new AppError(403, 'FORBIDDEN', 'Your account is not allowed to do this.')
+  if (!can(user, perm)) throw new AppError(403, 'FORBIDDEN', 'Your account is not allowed to do this.')
   return user
 }
 export const noWrites = () => {
@@ -33,7 +34,7 @@ export function route(handler: (a: { req: Request; db: DB; params: Record<string
       if (e instanceof AppError) return fail(e.status, e.code, e.message, e.data)
       if (e instanceof ZodError) return fail(400, 'INVALID', e.issues[0]?.message ?? 'Invalid input')
       if (e instanceof SyntaxError) return fail(400, 'INVALID', 'Invalid request')
-      console.error('[api]', req.method, new URL(req.url).pathname, e)
+      logError(`${req.method} ${new URL(req.url).pathname}`, e)
       return fail(500, 'SERVER', 'Something went wrong. Nothing was saved. Try again.')
     }
   }

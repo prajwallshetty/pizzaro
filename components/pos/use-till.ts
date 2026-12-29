@@ -4,7 +4,7 @@ import { calcDiscount, configKey, needsDiscountApproval, resolveLine } from '@/l
 import { newRef } from '@/lib/client'
 import { calcBill } from '@/lib/pricing'
 import type { Settings } from '@/lib/settings'
-import type { CartLine, DiscountChoice, Menu, OrderDTO, OrderType, PayMethod } from '@/lib/types'
+import type { CartLine, DiscountChoice, Menu, OrderDTO, OrderType } from '@/lib/types'
 
 export type TillCustomer = NonNullable<OrderDTO['customer']>
 export type Draft = {
@@ -33,7 +33,7 @@ export const fromOrder = (o: OrderDTO): Draft => ({
   lines: o.items.map((i) => ({ ...i.config, qty: i.qty, itemId: i.id })), discount: o.discountChoice, points: o.points,
 })
 
-const KEY = 'pizzapos-cart-2'
+const KEY = 'pizzaro-cart-3'
 
 export function useTill(menu: Menu, s: Settings, today: string) {
   const [draft, setDraft] = useState<Draft | null>(null)
@@ -51,7 +51,7 @@ export function useTill(menu: Menu, s: Settings, today: string) {
 
   const d = draft ?? { ...EMPTY, type: s.pos.defaultType }
   const view = useMemo(() => {
-    const lines = d.lines.map((line) => ({ line, r: resolveLine(menu, line, { halfRule: s.pos.halfRule, defaultBps: s.tax.defaultBps }) }))
+    const lines = d.lines.map((line) => ({ line, r: resolveLine(menu, line, { defaultBps: s.tax.defaultBps }) }))
     const good = lines.flatMap((l) => (typeof l.r === 'string' ? [] : [l.r]))
     const subtotal = good.reduce((a, r) => a + r.unit * r.line.qty, 0)
     const off = calcDiscount(d.discount, d.points, { subtotal, date: today, offers: menu.offers, customer: d.customer, loyalty: s.loyalty })
@@ -61,6 +61,7 @@ export function useTill(menu: Menu, s: Settings, today: string) {
     return {
       lines, off, totals, count: d.lines.reduce((a, l) => a + l.qty, 0),
       problem: problem ?? (soldOut ? `${soldOut.soldOut[0]} is sold out` : null) ?? off.problem,
+      newFree: d.lines.some((l) => l.free && !l.itemId),
       needsApproval: needsDiscountApproval(d.discount.kind, off.bill, subtotal, s.pos.cashierMaxDiscountBps),
     }
   }, [d, menu, s, today])
@@ -74,13 +75,13 @@ export function useTill(menu: Menu, s: Settings, today: string) {
     add: (line: CartLine) =>
       edit((ls) => {
         const key = configKey(line)
-        const at = ls.findIndex((l) => configKey(l) === key)
+        const at = ls.findIndex((l) => l.free === line.free && configKey(l) === key)
         return at < 0 ? [...ls, line] : ls.map((l, i) => (i === at ? { ...l, qty: Math.min(99, l.qty + line.qty) } : l))
       }),
     replace: (at: number, line: CartLine) =>
       edit((ls) => ls.map((l, i) => (i === at ? { ...line, itemId: configKey(l) === configKey(line) ? l.itemId : undefined } : l))),
     setQty: (at: number, qty: number) => edit((ls) => (qty < 1 ? ls.filter((_, i) => i !== at) : ls.map((l, i) => (i === at ? { ...l, qty: Math.min(99, qty) } : l)))),
-    payload: (mode: 'hold' | 'kitchen' | 'bill', payments: { method: PayMethod; amount: number; ref: string }[] = [], pin?: string) => ({
+    payload: (mode: 'hold' | 'kitchen' | 'bill', payments: { method: string; amount: number; ref: string }[] = [], pin?: string) => ({
       clientRef: d.clientRef, version: d.version, mode, type: d.type, tableName: d.type === 'dine_in' ? d.tableName : '', customerId: d.customer?.id ?? null,
       customerName: d.customerName, mobile: d.mobile, address: d.address, note: d.note, lines: d.lines, discount: d.discount, points: view.off.points, payments, expectedTotal: view.totals.total, pin,
     }),

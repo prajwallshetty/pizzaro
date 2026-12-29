@@ -1,7 +1,7 @@
-import type { Tx } from './db'
+import type { Tx } from '@/lib/server/db'
 
-// An example menu someone can choose to load on an empty system. Nothing here
-// is ever added on its own.
+// A menu to test with: variants, extras, combos, subcategories. It exists only here;
+// the program itself comes with an empty menu.
 const PIZZAS: [category: string, name: string, image: string, veg: boolean, rupees: number[]][] = [
   ['Veg Pizza', 'Margherita', 'margherita', true, [149, 279, 429]],
   ['Veg Pizza', 'Farmhouse', 'farmhouse', true, [199, 379, 569]],
@@ -52,7 +52,7 @@ const COMBOS: [string, number, [slot: string, options: [string, number | null, n
   ]],
 ]
 
-export async function addStarterMenu(tx: Tx) {
+export async function addTestMenu(tx: Tx) {
   const sizes: { id: number }[] = []
   for (const [i, [name, short]] of [['Small 7"', 'S'], ['Medium 10"', 'M'], ['Large 12"', 'L']].entries())
     sizes.push(await tx.size.create({ data: { name, short, sort: i } }))
@@ -79,14 +79,14 @@ export async function addStarterMenu(tx: Tx) {
   for (const [i, [c, name, image, isVeg, r]] of PIZZAS.entries()) {
     const p = await tx.product.create({
       data: {
-        categoryId: await category(c, pizza.id), name, image: `/menu/${image}.svg`, isVeg, allowHalf: true, sort: i, hsn: '996331',
+        categoryId: await category(c, pizza.id), name, isVeg, sort: i, hsn: '996331',
         prices: bySize(r), groups: { create: groups.map((g) => ({ groupId: g.id })) },
       },
     })
     products.set(name, p.id)
   }
   for (const [i, [c, name, image, isVeg, r]] of SIMPLE.entries()) {
-    const p = await tx.product.create({ data: { categoryId: await category(c), name, image: `/menu/${image}.svg`, isVeg, price: r * 100, sort: i, hsn: '996331' } })
+    const p = await tx.product.create({ data: { categoryId: await category(c), name, isVeg, price: r * 100, sort: i, hsn: '996331' } })
     products.set(name, p.id)
   }
   for (const [name, price, slots] of COMBOS)

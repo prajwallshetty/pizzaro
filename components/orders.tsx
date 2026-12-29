@@ -7,7 +7,7 @@ import { call, newRef } from '@/lib/client'
 import { money, rupees } from '@/lib/pricing'
 import type { OutputOf } from '@/lib/server/actions'
 import type { OrderRow } from '@/lib/server/orders'
-import { ORDER_TYPES, PAY_LABEL, PAY_METHODS, PRINT_LABEL, TYPE_LABEL, type OrderDTO, type OrderType, type PayMethod } from '@/lib/types'
+import { ORDER_TYPES, PRINT_LABEL, TYPE_LABEL, type OrderDTO, type OrderType } from '@/lib/types'
 import { useApproval } from './approval'
 import { useAction, useDebounced, useSubmit } from './hooks'
 import { Stepper } from './pos/customizer'
@@ -15,10 +15,11 @@ import { JobBadge } from './print-status'
 import { Button, buttonVariants } from './ui/button'
 import { Badge, Card, Empty, Loading, PageHead, td, th } from './ui/card'
 import { Dialog } from './ui/dialog'
+import { useMethods } from './user'
 import { Field, Input, Segmented, Select, Toggle } from './ui/form'
 
-export function StatusBadge({ o }: { o: Pick<OrderRow, 'status' | 'refunded' | 'total'> }) {
-  if (o.status === 'cancelled') return <Badge tone="bad">Cancelled</Badge>
+export function StatusBadge({ o }: { o: Pick<OrderRow, 'status' | 'refunded' | 'total' | 'mergedIntoId'> }) {
+  if (o.status === 'cancelled') return o.mergedIntoId ? <Badge>Joined</Badge> : <Badge tone="bad">Cancelled</Badge>
   if (o.status === 'held') return <Badge>On hold</Badge>
   if (o.status === 'open') return <Badge tone="blue">In kitchen</Badge>
   if (o.refunded) return <Badge tone="warn">{o.refunded === o.total ? 'Refunded' : 'Part refunded'}</Badge>
@@ -39,6 +40,7 @@ export function Orders({ today, reasons, cloud }: { today: string; reasons: stri
   const filter = { q: useDebounced(q.trim()) || undefined, status: status || undefined, type: type || undefined, from: (!q.trim() && status !== 'unpaid' && from) || undefined, to: (!q.trim() && to) || undefined }
   const { data, error, reload, setData } = useAction('orders.list', filter, 15_000)
   const { busy, submit } = useSubmit()
+  const { label } = useMethods()
   useEffect(() => {
     if (params.get('open')) (setOpen(Number(params.get('open'))), router.replace('/orders'))
   }, [params, router])
@@ -69,7 +71,7 @@ export function Orders({ today, reasons, cloud }: { today: string; reasons: stri
                     <td className={`${td} num whitespace-nowrap`}>{o.when}</td>
                     <td className={`${td} whitespace-nowrap`}>{TYPE_LABEL[o.type]}{o.tableName && ` ${o.tableName}`}</td>
                     <td className={`${td} max-w-64 truncate`} title={o.summary}>{o.customerName && <b>{o.customerName}: </b>}{o.summary}</td>
-                    <td className={`${td} whitespace-nowrap`}>{o.paidBy.map((m) => PAY_LABEL[m]).join(', ')}</td>
+                    <td className={`${td} whitespace-nowrap`}>{o.paidBy.map((m) => label(m)).join(', ')}</td>
                     <td className={td}><StatusBadge o={o} /></td>
                     <td className={`${td} num text-right font-bold`}>{rupees(o.total)}</td>
                   </tr>
@@ -93,6 +95,7 @@ type Detail = OutputOf<'orders.detail'>
 export function OrderDialog({ id, reasons, cloud, onClose }: { id: number; reasons: string[]; cloud: boolean; onClose: () => void }) {
   const { data, error, reload } = useAction('orders.detail', { id }, 3000)
   const { busy, submit } = useSubmit()
+  const { label } = useMethods()
   const [mode, setMode] = useState<null | 'cancel' | 'refund'>(null)
   if (!data) return <Dialog open onClose={onClose} title="Order">{error ? <Empty title="Could not open this order">{error}</Empty> : <Loading />}</Dialog>
   const o = data.order
@@ -110,21 +113,22 @@ export function OrderDialog({ id, reasons, cloud, onClose }: { id: number; reaso
           <ul className="divide-y border-y">
             {o.items.map((i) => (
               <li key={i.id} className="flex justify-between gap-3 py-2.5 text-sm">
-                <span><b>{i.qty} x {i.name}</b> {i.size}<span className="block text-muted-foreground">{[...(i.config.choices.length ? i.parts.map((p) => p.name) : []), ...i.mods.map((m) => `+ ${m.name}`), i.note].filter(Boolean).join(', ')}</span>{i.refundedQty > 0 && <span className="font-semibold text-warning">{i.refundedQty} refunded</span>}</span>
+                <span><b>{i.qty} x {i.name}</b> {i.size}<span className="block text-muted-foreground">{[...(i.config.choices.length ? i.parts.map((p) => p.name) : []), ...i.mods.map((m) => `+ ${m.name}`), i.note].filter(Boolean).join(', ')}</span>{i.freeValue > 0 && <span className="font-semibold text-green-ink">Complimentary, worth {money(i.freeValue)}</span>}{i.refundedQty > 0 && <span className="font-semibold text-warning">{i.refundedQty} refunded</span>}</span>
                 <span className="num font-bold">{money(i.lineTotal)}</span>
               </li>
             ))}
           </ul>
           <dl className="num space-y-1 text-sm">
-            {([['Subtotal', o.subtotal], [o.discountLabel || 'Discount', -o.billDiscount], ['Loyalty points', -o.pointsDiscount], ['CGST', o.cgst], ['SGST', o.sgst], ['Round off', o.roundOff]] as [string, number][]).filter(([l, v]) => v || l === 'Subtotal').map(([l, v]) => <div key={l} className="flex justify-between"><dt className="text-muted-foreground">{l}</dt><dd>{money(v)}</dd></div>)}
+            {([['Subtotal', o.subtotal], [`${o.discountLabel || 'Discount'}${o.couponCode && ` (${o.couponCode})`}`, -o.billDiscount], ['Loyalty points', -o.pointsDiscount], ['CGST', o.cgst], ['SGST', o.sgst], ['Round off', o.roundOff]] as [string, number][]).filter(([l, v]) => v || l === 'Subtotal').map(([l, v]) => <div key={l} className="flex justify-between"><dt className="text-muted-foreground">{l}</dt><dd>{money(v)}</dd></div>)}
             <div className="flex justify-between text-lg font-extrabold"><dt>Total</dt><dd>{rupees(o.total)}</dd></div>
-            {o.payments.map((p, i) => <div key={i} className="flex justify-between"><dt className="text-muted-foreground">{PAY_LABEL[p.method]} {p.ref}</dt><dd>{money(p.amount)}</dd></div>)}
+            {o.payments.map((p, i) => <div key={i} className="flex justify-between"><dt className="text-muted-foreground">{label(p.method)} {p.ref}</dt><dd>{money(p.amount)}</dd></div>)}
           </dl>
           {o.note && <p className="rounded-xl bg-muted px-3 py-2 text-sm">Note: {o.note}</p>}
           {o.cancelledWhen && <p className="rounded-xl bg-danger-soft px-3 py-2 text-sm text-danger">Cancelled {o.cancelledWhen} by {o.cancelledBy}: {o.cancelReason}</p>}
+          {o.mergedIntoId && <Link href={`/orders?open=${o.mergedIntoId}`} className="block text-sm font-bold underline">Open the order it was joined with</Link>}
           {o.refunds.map((r) => (
             <div key={r.id} className="flex items-center justify-between gap-2 rounded-xl bg-warning-soft px-3 py-2 text-sm text-warning">
-              <span>{rupees(r.amount)} refunded by {PAY_LABEL[r.method]}, {r.when}: {r.reason}</span>
+              <span>{rupees(r.amount)} refunded by {label(r.method)}, {r.when}: {r.reason}</span>
               {!cloud && <Button size="sm" variant="ghost" aria-label="Print refund slip" onClick={() => print({ kind: 'refund', orderId: o.id, refundId: r.id })}><Printer /></Button>}
             </div>
           ))}
@@ -132,6 +136,7 @@ export function OrderDialog({ id, reasons, cloud, onClose }: { id: number; reaso
         <div className="space-y-5">
           {!cloud && (
             <div className="grid grid-cols-2 gap-2">
+              {o.status === 'cancelled' && !o.mergedIntoId && <Button variant="outline" className="col-span-2" disabled={busy} onClick={() => print({ kind: 'cancel', orderId: o.id })}><Printer /> Cancellation slip</Button>}
               {unpaid && <Link href={`/pos?order=${o.id}`} className={buttonVariants({ className: 'col-span-2' })}><Pencil /> Open in billing</Link>}
               <Button variant="outline" disabled={busy} onClick={() => print({ kind: 'receipt', orderId: o.id })}><Printer /> {o.invoiceNo ? 'Bill' : 'Estimate'}</Button>
               <Button variant="outline" disabled={busy || !data.kots.length || o.status === 'cancelled'} onClick={() => print({ kind: 'kot', orderId: o.id })}><RotateCcw /> KOT</Button>
@@ -194,7 +199,8 @@ function CancelDialog({ o, reasons, onClose }: { o: OrderDTO; reasons: string[];
 function RefundDialog({ o, onClose }: { o: OrderDTO; onClose: () => void }) {
   const left = o.items.filter((i) => i.qty > i.refundedQty)
   const [qty, setQty] = useState<Record<number, number>>({})
-  const [method, setMethod] = useState<PayMethod>(o.payments[0]?.method ?? 'cash')
+  const { methods } = useMethods()
+  const [method, setMethod] = useState(methods.some((m) => m.id === o.payments[0]?.method) ? o.payments[0].method : 'cash')
   const [reason, setReason] = useState('')
   const [made, setMade] = useState(true)
   const [clientRef] = useState(newRef)
@@ -216,7 +222,7 @@ function RefundDialog({ o, onClose }: { o: OrderDTO; onClose: () => void }) {
             <Stepper qty={qty[i.id] ?? 0} onChange={(n) => setQty({ ...qty, [i.id]: Math.max(0, Math.min(i.qty - i.refundedQty, n)) })} />
           </div>
         ))}
-        <Segmented label="Paid back by" value={method} onChange={setMethod} options={PAY_METHODS.map((value) => ({ value, label: PAY_LABEL[value] }))} />
+        <Segmented label="Paid back by" value={method} onChange={setMethod} options={methods.map((m) => ({ value: m.id, label: m.label }))} />
         <Field label="Reason"><Input required minLength={3} maxLength={140} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
         <Toggle label="The food was already made" hint="Its ingredients count as used" checked={made} onChange={setMade} />
         {approval.field}

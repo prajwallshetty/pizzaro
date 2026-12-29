@@ -42,29 +42,29 @@ it('averages the cost over purchases', async () => {
   expect(await stock(cheese)).toMatchObject({ total: 2000, avgCost: 45, value: 900_00, low: false })
 })
 
-it('uses recipes for sizes, extras and halves', async () => {
+it('uses recipes for variants and add-ons', async () => {
   const o = await sell(shop, [
     shop.line('Margherita', { s: 'M', modIds: [shop.mod('Extra Cheese')], qty: 2 }), // 340 g
-    shop.line('Margherita', { s: 'M', halfId: shop.id('Farmhouse') }), // 110 g
+    shop.line('Farmhouse', { s: 'M' }), // 100 g
     shop.line('Cola'),
   ])
-  expect((await stock(cheese)).total).toBe(1550)
+  expect((await stock(cheese)).total).toBe(1560)
   expect((await stock(dough)).total).toBe(97)
-  expect((await shop.db.order.findUniqueOrThrow({ where: { id: o.id } })).cost).toBe(450 * 45 + 3 * 1000)
+  expect((await shop.db.order.findUniqueOrThrow({ where: { id: o.id } })).cost).toBe(440 * 45 + 3 * 1000)
 })
 
 it('puts stock back only when the food was not made', async () => {
   const [a, b] = [await sell(shop, [shop.line('Margherita', { s: 'M' })]), await sell(shop, [shop.line('Margherita', { s: 'M' })])]
   await cancelOrder(shop.db, { orderId: a.id, reason: 'not made', restock: true }, shop.who, 'Boss', true, NOON)
   await refundOrder(shop.db, { clientRef: ref(), orderId: b.id, items: [{ itemId: b.items[0].id, qty: 1 }], method: 'cash', reason: 'burnt', restock: false }, shop.who, 'Boss', NOON)
-  expect((await stock(cheese)).total).toBe(1430)
+  expect((await stock(cheese)).total).toBe(1440)
 })
 
 it('counts an unpaid order that was already made as wastage', async () => {
   const o = (await saveOrder(shop.db, await draft(shop, [shop.line('Margherita', { s: 'M' })], { mode: 'kitchen' }), shop.who, undefined, NOON)).order
-  expect((await stock(cheese)).total).toBe(1430) // used only when billed
+  expect((await stock(cheese)).total).toBe(1440) // used only when billed
   await cancelOrder(shop.db, { orderId: o.id, reason: 'walked out', restock: false }, shop.who, 'Boss', true, NOON)
-  expect((await stock(cheese)).total).toBe(1310)
+  expect((await stock(cheese)).total).toBe(1320)
 })
 
 it('moves stock between places, warns when low, and the ledger always matches', async () => {
@@ -74,11 +74,11 @@ it('moves stock between places, warns when low, and the ledger always matches', 
       { ingredientId: cheese, locationId: store, kind: 'transfer_in', qty: 300.5 },
     ], info),
   )
-  expect((await stock(cheese)).byLocation).toEqual({ [kitchen]: 1009.5, [store]: 300.5 })
+  expect((await stock(cheese)).byLocation).toEqual({ [kitchen]: 1019.5, [store]: 300.5 })
   await inTx(shop.db, (tx) => applyMoves(tx, [{ ingredientId: cheese, locationId: kitchen, kind: 'wastage', qty: -900 }], info))
-  expect(await stock(cheese)).toMatchObject({ total: 410, low: true })
+  expect(await stock(cheese)).toMatchObject({ total: 420, low: true })
   const ledger = await shop.db.stockMove.aggregate({ where: { ingredientId: cheese }, _sum: { qty: true } })
-  expect(Number(ledger._sum.qty)).toBe(410)
+  expect(Number(ledger._sum.qty)).toBe(420)
 })
 
 it('keeps stock right when many tills sell at once', async () => {
@@ -87,19 +87,48 @@ it('keeps stock right when many tills sell at once', async () => {
   expect((await stock(dough)).total).toBe(before - 20)
 })
 
+it('can take ingredients when the kitchen starts, and never twice', async () => {
+  const other = await newShop((s) => void (s.pos.stockWhen = 'kitchen'))
+  const { db } = other
+  const place = (await db.location.create({ data: { name: 'Kitchen', isDefault: true } })).id
+  const flour = (await db.ingredient.create({ data: { name: 'Flour', unit: 'g' } })).id
+  await inTx(db, (tx) => applyMoves(tx, [{ ingredientId: flour, locationId: place, kind: 'opening', qty: 1000 }], info))
+  await db.recipeLine.create({ data: { productId: other.id('Brownie'), ingredientId: flour, qty: 50 } })
+  const left = async () => (await stockList(db))[0].total
+  const save = async (qty: number, x: object) => (await saveOrder(db, await draft(other, [{ ...other.line('Brownie', { qty }), ...x }], { clientRef: key, version, mode }), other.who, undefined, NOON)).order
+  const key = ref()
+  let [version, mode] = [0, 'hold' as 'hold' | 'kitchen' | 'bill']
+  let o = await save(2, {})
+  expect(await left()).toBe(1000)
+  ;[version, mode] = [o.version, 'kitchen']
+  o = await save(2, { itemId: o.items[0].id })
+  expect(await left()).toBe(900)
+  version = o.version
+  o = await save(3, { itemId: o.items[0].id })
+  expect(await left()).toBe(850)
+  ;[version, mode] = [o.version, 'bill']
+  o = await save(3, { itemId: o.items[0].id })
+  expect([o.status, await left()]).toEqual(['confirmed', 850])
+  await cancelOrder(db, { orderId: o.id, reason: 'not made', restock: true }, other.who, 'Boss', true, NOON)
+  expect(await left()).toBe(1000)
+  await other.close()
+})
+
 it('reconciles the cash drawer', async () => {
   const s = (await currentShift(shop.db))!
   const cash = s.summary.expectedCash
   await sell(shop, [shop.line('Cola')], { payments: [{ method: 'cash', amount: 13_00, ref: '' }, { method: 'upi', amount: 50_00, ref: '' }] })
   await moveCash(shop.db, 500_00, 'Change from bank', shop.who)
   await moveCash(shop.db, -200_00, 'To safe', shop.who)
+  await moveCash(shop.db, -300_00, 'Owner', shop.who, true)
   await addExpense(shop.db, { date: null, category: 'Gas', amount: 150_00, method: 'cash', note: '', fromDrawer: true }, shop.who, NOON)
   await addExpense(shop.db, { date: null, category: 'Rent', amount: 999_00, method: 'upi', note: '', fromDrawer: false }, shop.who, NOON)
   await addExpense(shop.db, { date: null, category: 'Gas', amount: 70_00, method: 'cash', note: 'typo', fromDrawer: true }, shop.who, NOON)
   await voidExpense(shop.db, (await shop.db.expense.findFirstOrThrow({ where: { note: 'typo' } })).id, shop.who)
   await expect(moveCash(shop.db, -999_999_00, 'too much', shop.who)).rejects.toMatchObject({ code: 'NOT_ENOUGH' })
-  const expected = cash + 13_00 + 500_00 - 200_00 - 150_00
+  const expected = cash + 13_00 + 500_00 - 200_00 - 300_00 - 150_00
   expect((await currentShift(shop.db))!.summary.expectedCash).toBe(expected)
+  expect((await currentShift(shop.db))!.summary).toMatchObject({ cashIn: 500_00, cashOut: 200_00, withdrawn: 300_00, cashExpenses: 150_00 })
   const id = await closeShift(shop.db, expected - 20_00, 'short by 20', shop.who)
   expect(await shop.db.shift.findUnique({ where: { id } })).toMatchObject({ expectedCash: expected, countedCash: expected - 20_00 })
   expect(await shop.db.printJob.count({ where: { kind: 'shift' } })).toBe(1)

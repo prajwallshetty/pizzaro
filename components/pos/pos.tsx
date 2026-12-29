@@ -1,13 +1,13 @@
 'use client'
-import { byCategory } from '@/lib/cart'
-import { BadgePercent, ChefHat, ChevronUp, Clock, NotebookPen, Pause, Plus, Printer, Search, SplitSquareHorizontal, Trash2, User, X } from 'lucide-react'
+import { byCategory, onSale } from '@/lib/cart'
+import { BadgePercent, ChefHat, Combine, Gift, ChevronUp, Clock, NotebookPen, Pause, Plus, Printer, Search, SplitSquareHorizontal, Trash2, User, X } from 'lucide-react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { call } from '@/lib/client'
 import { money, pct, rupees } from '@/lib/pricing'
 import type { Settings } from '@/lib/settings'
-import { ORDER_TYPES, PRINT_LABEL, TYPE_LABEL, type CartLine, type Menu, type OrderDTO, type PayMethod, type ProductDTO } from '@/lib/types'
+import { ORDER_TYPES, PRINT_LABEL, TYPE_LABEL, type CartLine, type Menu, type OrderDTO, type ProductDTO } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { errorCode, useAction, useSubmit } from '../hooks'
 import { JobBadge, usePrintStatus } from '../print-status'
@@ -44,6 +44,8 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
   const [splitting, setSplitting] = useState<OrderDTO | null>(null)
   const [last, setLast] = useState<OrderDTO | null>(null)
   const [sheet, setSheet] = useState(false)
+  /** Set when the server wants a manager's PIN: what to do once it is typed. */
+  const [ask, setAsk] = useState<((pin: string) => Promise<unknown>) | null>(null)
   const search = useRef<HTMLInputElement>(null)
 
   // Links such as /pos?order=12 open an unpaid order; /pos?new=1 starts a new one.
@@ -57,7 +59,7 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
 
   const shown = useMemo(() => {
     const text = q.trim().toLowerCase()
-    if (text) return menu.products.filter((p) => p.name.toLowerCase().includes(text) || p.code?.toLowerCase().startsWith(text))
+    if (text) return menu.products.filter((p) => p.name.toLowerCase().includes(text) || p.description.toLowerCase().includes(text) || p.code?.toLowerCase().startsWith(text))
     const inside = cat === null ? null : new Set([cat, ...menu.categories.filter((c) => c.parentId === cat).map((c) => c.id)])
     return byCategory(menu).filter((p) => !inside || inside.has(p.categoryId))
   }, [menu, q, cat])
@@ -66,14 +68,14 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
   const subs = top === null ? [] : menu.categories.filter((c) => c.parentId === top)
 
   function choose(p: ProductDTO) {
-    if (!p.available) return void toast.error(`${p.name} is sold out`)
+    if (!onSale(menu, p)) return void toast.error(`${p.name} is sold out`)
     setQ('')
-    if (p.price !== null && !p.isCombo && !menu.groups.some((g) => p.groupIds.includes(g.id))) till.add({ productId: p.id, sizeId: null, halfId: null, modIds: [], choices: [], note: '', qty: 1 })
+    if (p.price !== null && !p.isCombo && !menu.groups.some((g) => p.groupIds.includes(g.id))) till.add({ productId: p.id, sizeId: null, modIds: [], choices: [], note: '', free: false, qty: 1 })
     else setEditing({ product: p, line: null, at: -1 })
   }
 
   /** Save, and deal with the answers that change what the cashier has to do next. */
-  async function save(mode: 'hold' | 'kitchen' | 'bill', payments: { method: PayMethod; amount: number; ref: string }[] = [], pin?: string) {
+  async function save(mode: 'hold' | 'kitchen' | 'bill', payments: { method: string; amount: number; ref: string }[] = [], pin?: string) {
     return submit(async () => {
       try {
         const { order } = await call('orders.save', till.payload(mode, payments, pin))
@@ -83,6 +85,7 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
       } catch (e) {
         const code = errorCode(e)
         if (code === 'MENU_CHANGED' || code === 'SOLD_OUT') void live.reload()
+        if (code === 'APPROVAL_NEEDED' && !pin) setAsk(() => (typed: string) => save(mode, payments, typed).then((o) => o && (setAsk(null), mode === 'bill' ? finish(o) : (mode === 'kitchen' ? finish : till.load)(o))))
         if (code === 'NO_SHIFT') (setOpen('register'), void register.reload())
         if (code === 'ALREADY_BILLED') (till.reset(), setOpen(null), void unpaid.reload())
         throw e
@@ -126,6 +129,20 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
     till.load(o)
     setOpen(null)
   }
+  /** Put another unpaid order into this one, so both are paid together. */
+  async function join(otherId: number) {
+    if (!draft.saved || dirty(till)) {
+      const o = await save(draft.saved?.status === 'open' ? 'kitchen' : 'hold')
+      if (!o) return
+      till.load(o)
+      return joinInto(o, otherId)
+    }
+    return joinInto({ id: draft.saved.id, version: draft.version }, otherId)
+  }
+  async function joinInto(o: { id: number; version: number }, otherId: number) {
+    const all = await submit(() => call('orders.merge', { orderId: o.id, version: o.version, otherId }), 'Orders joined into one bill')
+    if (all) (till.load(all), setOpen(null), void unpaid.reload(), reloadPrint())
+  }
   async function split() {
     if (!canSave) return
     const o = await save(draft.saved?.status === 'open' ? 'kitchen' : 'hold')
@@ -134,7 +151,7 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (open || editing || splitting) return
+      if (open || editing || splitting || ask) return
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement
       const run = { F2: () => void hold(), F4: () => void hold(), F6: () => setOpen('orders'), F8: () => void kitchen(), F9: pay }[e.key]
       if (run) (e.preventDefault(), run())
@@ -231,16 +248,27 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
           </div>
         </Dialog>
       )}
+      {ask && (
+        <Dialog open onClose={() => setAsk(null)} title="A manager's PIN is needed" className="sm:max-w-sm">
+          <form className="space-y-4 p-6" onSubmit={(e) => (e.preventDefault(), void ask(String(new FormData(e.currentTarget).get('pin'))))}>
+            <Input name="pin" autoFocus required type="password" inputMode="numeric" autoComplete="one-time-code" pattern="\d{4,8}" aria-label="Manager PIN" />
+            <Button type="submit" className="w-full" disabled={busy}>Allow</Button>
+          </form>
+        </Dialog>
+      )}
       {open === 'register' && <OpenRegister suggest={register.data?.lastCounted ?? null} onClose={() => setOpen(null)} onDone={() => (register.setData({ open: true, lastCounted: null }), setOpen('pay'))} />}
       {open === 'orders' && (
         <Dialog open onClose={() => setOpen(null)} title="Unpaid orders" className="sm:max-w-3xl">
           <div className="grid gap-3 overflow-y-auto p-6 sm:grid-cols-2">
             {unpaid.data?.orders.map((o) => (
-              <button key={o.id} disabled={busy} onClick={() => openOrder(o.id)} className="rounded-2xl border p-4 text-left hover:bg-muted">
-                <span className="mb-1 flex items-center justify-between"><b className="text-lg">{o.orderNo}{o.tableName && `, table ${o.tableName}`}</b><Badge tone={o.status === 'open' ? 'blue' : 'neutral'}>{o.status === 'open' ? 'In kitchen' : 'On hold'}</Badge></span>
-                <span className="line-clamp-2 text-sm text-muted-foreground">{o.summary}</span>
-                <span className="mt-2 flex justify-between text-sm"><span>{TYPE_LABEL[o.type]}{o.customerName && `, ${o.customerName}`}, {o.minutes} min</span><b className="num">{rupees(o.total)}</b></span>
-              </button>
+              <div key={o.id} className="flex flex-col rounded-2xl border">
+                <button disabled={busy} onClick={() => openOrder(o.id)} className="flex-1 rounded-2xl p-4 text-left hover:bg-muted">
+                  <span className="mb-1 flex items-center justify-between"><b className="text-lg">{o.orderNo}{o.tableName && `, table ${o.tableName}`}</b><Badge tone={o.status === 'open' ? 'blue' : 'neutral'}>{o.status === 'open' ? 'In kitchen' : 'On hold'}</Badge></span>
+                  <span className="line-clamp-2 text-sm text-muted-foreground">{o.summary}</span>
+                  <span className="mt-2 flex justify-between text-sm"><span>{TYPE_LABEL[o.type]}{o.customerName && `, ${o.customerName}`}, {o.minutes} min</span><b className="num">{rupees(o.total)}</b></span>
+                </button>
+                {draft.lines.length > 0 && o.id !== draft.saved?.id && <button disabled={busy || !canSave} onClick={() => join(o.id)} className="flex h-11 items-center justify-center gap-2 border-t text-sm font-bold hover:bg-muted disabled:opacity-40"><Combine className="size-4" /> Join with {draft.saved ? `order ${draft.saved.orderNo}` : 'the current cart'}</button>}
+              </div>
             ))}
             {!unpaid.data?.orders.length && <div className="sm:col-span-2"><Empty title="No unpaid orders">Orders you hold or send to the kitchen before payment wait here.</Empty></div>}
           </div>
@@ -254,12 +282,13 @@ const dirty = (t: Till) => t.lines.some(({ line }) => !line.itemId || t.draft.sa
 
 function Tile({ p, menu, inCart, onClick }: { p: ProductDTO; menu: Menu; inCart: number; onClick: () => void }) {
   const from = p.price ?? Math.min(...Object.values(p.prices))
+  const sold = !onSale(menu, p)
   const sizes = p.price === null ? menu.sizes.filter((z) => p.prices[z.id] !== undefined).length : 0
   return (
-    <button onClick={onClick} className={cn('relative flex min-h-32 flex-col rounded-3xl bg-background p-3 text-left active:scale-[.98] motion-reduce:active:scale-100', !p.available && 'opacity-55')}>
+    <button onClick={onClick} title={p.description || undefined} className={cn('relative flex min-h-32 flex-col rounded-3xl bg-background p-3 text-left active:scale-[.98] motion-reduce:active:scale-100', sold && 'opacity-55')}>
       {p.image ? <img src={p.image} alt="" loading="lazy" className="mx-auto mb-2 h-20 w-full object-contain" /> : <span className="mb-2 grid h-20 place-items-center rounded-2xl bg-muted text-2xl font-extrabold text-muted-foreground/60" aria-hidden>{p.name.slice(0, 2)}</span>}
       <span className="flex flex-1 items-start gap-1.5 leading-tight font-bold"><Veg veg={p.isVeg} className="mt-0.5" /> <span className="line-clamp-2">{p.name}</span></span>
-      <span className="num mt-1.5 text-sm font-semibold text-muted-foreground">{!p.available ? 'Sold out' : `${sizes > 1 ? 'from ' : ''}${rupees(from)}`}</span>
+      <span className="num mt-1.5 text-sm font-semibold text-muted-foreground">{sold ? 'Sold out' : `${sizes > 1 ? 'from ' : ''}${rupees(from)}`}</span>
       {inCart > 0 && <span className="num absolute top-2.5 right-2.5 grid size-7 place-items-center rounded-full bg-orange text-sm font-bold text-white">{inCart}</span>}
     </button>
   )
@@ -319,6 +348,7 @@ function Cart({ till, s, menu, busy, last, onOpen, onPay, onHold, onKitchen, onS
                     <span className="block text-sm text-muted-foreground">
                       {[label(line.sizeId), ...(line.choices.length ? r.parts.map((p) => p.name) : []), ...r.mods.map((m) => `+ ${m.name}`)].filter(Boolean).join(', ')}
                     </span>
+                    {line.free && <span className="flex items-center gap-1 text-sm font-semibold text-green-ink"><Gift className="size-3.5" /> Complimentary, worth {rupees(r.freeValue)}</span>}
                     {line.note && <span className="block text-sm font-semibold text-orange">{line.note}</span>}
                     {sentCount && sent !== line.qty && <span className="text-xs font-bold text-blue">{sent ? `${sent} already sent` : 'Not sent yet'}</span>}
                   </button>

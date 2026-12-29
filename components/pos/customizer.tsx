@@ -1,7 +1,7 @@
 'use client'
 import { Minus, Plus } from 'lucide-react'
 import { useState } from 'react'
-import { modPrice, resolveLine } from '@/lib/cart'
+import { modPrice, onSale, resolveLine } from '@/lib/cart'
 import { rupees } from '@/lib/pricing'
 import type { Settings } from '@/lib/settings'
 import type { CartLine, Menu, ProductDTO } from '@/lib/types'
@@ -9,23 +9,20 @@ import { cn } from '@/lib/utils'
 import { Button } from '../ui/button'
 import { Veg } from '../ui/card'
 import { Dialog } from '../ui/dialog'
-import { Input, Select } from '../ui/form'
-
-const NOTES = ['Less spicy', 'Extra spicy', 'No onion', 'No garlic', 'Well done', 'Cut in 4']
+import { Input, Toggle } from '../ui/form'
 
 export function Customizer({ product, line, menu, s, onClose, onDone }: { product: ProductDTO; line: CartLine | null; menu: Menu; s: Settings; onClose: () => void; onDone: (l: CartLine) => void }) {
   const sizes = menu.sizes.filter((z) => product.prices[z.id] !== undefined)
   const [x, setX] = useState<CartLine>(
     line ?? {
-      productId: product.id, sizeId: product.price === null ? (sizes[Math.min(1, sizes.length - 1)]?.id ?? null) : null, halfId: null, modIds: [], note: '', qty: 1,
+      productId: product.id, sizeId: product.price === null ? (sizes[Math.min(1, sizes.length - 1)]?.id ?? null) : null, modIds: [], note: '', free: false, qty: 1,
       // Start a combo with the first thing that is not sold out.
-      choices: product.slots.map((slot) => (slot.options.find((o) => menu.products.find((p) => p.id === o.productId)?.available) ?? slot.options[0]).id),
+      choices: product.slots.map((slot) => (slot.options.find((o) => menu.products.some((p) => p.id === o.productId && onSale(menu, p))) ?? slot.options[0]).id),
     },
   )
   const set = (c: Partial<CartLine>) => setX({ ...x, ...c })
   const groups = menu.groups.filter((g) => product.groupIds.includes(g.id))
-  const halves = product.allowHalf && x.sizeId !== null ? menu.products.filter((p) => p.allowHalf && p.id !== product.id && p.prices[x.sizeId!] !== undefined) : []
-  const r = resolveLine(menu, x, { halfRule: s.pos.halfRule, defaultBps: s.tax.defaultBps })
+  const r = resolveLine(menu, x, { defaultBps: s.tax.defaultBps })
   const bad = typeof r === 'string' ? r : null
 
   return (
@@ -36,17 +33,10 @@ export function Customizer({ product, line, menu, s, onClose, onDone }: { produc
       }}
     >
       <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">
+        {product.description && <p className="text-muted-foreground">{product.description}</p>}
         {sizes.length > 0 && product.price === null && (
-          <Group title="Size">
+          <Group title="Variant">
             {sizes.map((z) => <Choice key={z.id} on={x.sizeId === z.id} onClick={() => set({ sizeId: z.id })} label={z.name} price={rupees(product.prices[z.id])} />)}
-          </Group>
-        )}
-        {halves.length > 0 && (
-          <Group title="Half and half" hint={s.pos.halfRule === 'higher' ? 'Charged at the dearer half' : 'Charged at the average'}>
-            <Select aria-label="Other half" value={x.halfId ?? ''} onChange={(e) => set({ halfId: e.target.value ? Number(e.target.value) : null })} className="max-w-sm">
-              <option value="">Whole {product.name}</option>
-              {halves.map((p) => <option key={p.id} value={p.id} disabled={!p.available}>Half {product.name} / Half {p.name}{p.available ? '' : ' (sold out)'}</option>)}
-            </Select>
           </Group>
         )}
         {product.slots.map((slot, i) => (
@@ -55,7 +45,7 @@ export function Customizer({ product, line, menu, s, onClose, onDone }: { produc
               const p = menu.products.find((y) => y.id === o.productId)
               if (!p) return null
               const size = menu.sizes.find((z) => z.id === o.sizeId)?.short
-              return <Choice key={o.id} on={x.choices[i] === o.id} off={!p.available} onClick={() => set({ choices: x.choices.map((c, n) => (n === i ? o.id : c)) })} label={p.name + (size ? ` (${size})` : '')} price={o.extra ? `+${rupees(o.extra)}` : ''} veg={p.isVeg} />
+              return <Choice key={o.id} on={x.choices[i] === o.id} off={!onSale(menu, p)} onClick={() => set({ choices: x.choices.map((c, n) => (n === i ? o.id : c)) })} label={p.name + (size ? ` (${size})` : '')} price={o.extra ? `+${rupees(o.extra)}` : ''} veg={p.isVeg} />
             })}
           </Group>
         ))}
@@ -78,14 +68,15 @@ export function Customizer({ product, line, menu, s, onClose, onDone }: { produc
         <Group title="Instructions for the kitchen">
           <Input value={x.note} maxLength={140} placeholder="For example: no onion" onChange={(e) => set({ note: e.target.value })} aria-label="Instructions for the kitchen" />
           <div className="flex flex-wrap gap-2">
-            {NOTES.filter((n) => !x.note.includes(n)).map((n) => <button key={n} type="button" onClick={() => set({ note: x.note ? `${x.note}, ${n}` : n })} className="h-9 rounded-full bg-muted px-3.5 text-sm font-semibold active:bg-border">{n}</button>)}
+            {s.kot.quickNotes.filter((n) => !x.note.includes(n)).map((n) => <button key={n} type="button" onClick={() => set({ note: x.note ? `${x.note}, ${n}` : n })} className="h-9 rounded-full bg-muted px-3.5 text-sm font-semibold active:bg-border">{n}</button>)}
           </div>
         </Group>
+        <Toggle label="Complimentary" hint="Made and served, but not charged" checked={x.free} onChange={(free) => set({ free })} />
       </div>
       <div className="flex items-center gap-3 border-t p-4">
         <Stepper qty={x.qty} onChange={(qty) => set({ qty: Math.max(1, Math.min(99, qty)) })} big />
         <Button size="lg" variant="accent" className="min-w-0 flex-1" disabled={!!bad} onClick={() => onDone(x)}>
-          <span className="truncate">{bad ?? `${line ? 'Update' : 'Add'}  ${rupees((r as Exclude<typeof r, string>).unit * x.qty)}`}</span>
+          <span className="truncate">{bad ?? `${line ? 'Update' : 'Add'}  ${rupees((r as Exclude<typeof r, string>).unit * x.qty)}${x.free ? ', free' : ''}`}</span>
         </Button>
       </div>
     </Dialog>

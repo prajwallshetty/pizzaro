@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { EDITABLE_ROLES, hasPage, PERM_IDS } from './perms'
 
 const text = (max: number) => z.string().trim().max(max)
 const prefix = (max: number) => text(max).regex(/^[A-Za-z0-9]+$/, `Prefixes use 1 to ${max} letters or numbers`)
@@ -7,6 +8,7 @@ export const GSTIN = /^(\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z])?$/
 
 export const settingsSchema = z.object({
   shop: z.object({
+    logo: z.string().regex(/^(\/api\/images\/[0-9a-f]{32})?$/),
     name: text(60).min(1, 'Business name is required'),
     address: text(200),
     phone: text(40),
@@ -34,9 +36,18 @@ export const settingsSchema = z.object({
     footer: text(200),
     autoPrint: z.boolean(),
   }),
-  kot: z.object({ showPrices: z.boolean() }),
+  kot: z.object({ title: text(30), showPrices: z.boolean(), showCustomer: z.boolean(), quickNotes: z.array(text(40).min(1)).max(20) }),
+  cancelSlip: z.object({ title: text(30).min(1, 'The cancellation slip needs a title'), footer: text(200), autoPrint: z.boolean() }),
+  refundSlip: z.object({ title: text(30).min(1, 'The refund receipt needs a title'), footer: text(200), signature: z.boolean(), autoPrint: z.boolean() }),
+  payments: z
+    .array(z.object({ id: z.string().regex(/^[a-z0-9_]{1,20}$/), label: text(20).min(1, 'Every payment method needs a name'), active: z.boolean() }))
+    .max(12)
+    .refine((m) => m.some((x) => x.id === 'cash' && x.active), 'Cash cannot be switched off')
+    .refine((m) => new Set(m.map((x) => x.id)).size === m.length, 'Two payment methods are the same'),
   pos: z.object({
-    halfRule: z.enum(['higher', 'average']),
+    /** When ingredients leave the stock. */
+    stockWhen: z.enum(['bill', 'kitchen']),
+    printDayReport: z.boolean(),
     defaultType: z.enum(['dine_in', 'takeaway', 'pickup', 'delivery']),
     tables: z.array(text(12).min(1)).max(100),
     cashierMaxDiscountBps: z.number().int().min(0).max(10000),
@@ -49,17 +60,29 @@ export const settingsSchema = z.object({
     pointValue: z.number().int().min(1).max(10000),
     minRedeem: z.number().int().min(1).max(100000),
   }),
+  backup: z.object({
+    keepDays: z.number().int().min(7).max(365),
+    /** A second place for every backup, such as a USB drive. */
+    folder: text(200),
+  }),
+  permissions: z
+    .partialRecord(z.enum(EDITABLE_ROLES), z.array(z.enum(PERM_IDS as [string, ...string[]])))
+    .refine((r) => Object.values(r).every((p) => hasPage(p)), 'Every role needs at least one screen'),
 })
 export type Settings = z.infer<typeof settingsSchema>
 
 export const DEFAULT_SETTINGS: Settings = {
-  shop: { name: 'Pizzaro', address: '', phone: '', gstin: '', fssai: '' },
+  shop: { logo: '', name: 'My restaurant', address: '', phone: '', gstin: '', fssai: '' },
   tax: { enabled: true, defaultBps: 500, inclusive: false, roundOff: true },
-  numbering: { orderPrefix: '', invoicePrefix: 'PZ', refundPrefix: 'CN', dayStartHour: 4, yearStartMonth: 4 },
+  numbering: { orderPrefix: '', invoicePrefix: 'INV', refundPrefix: 'CN', dayStartHour: 4, yearStartMonth: 4 },
   receipt: { template: 'standard', showLogo: true, header: '', footer: 'Thank you! Visit again.', autoPrint: true },
-  kot: { showPrices: false },
+  kot: { title: '', showPrices: false, showCustomer: true, quickNotes: ['Less spicy', 'Extra spicy', 'No onion', 'No garlic', 'Pack separately'] },
+  cancelSlip: { title: 'BILL CANCELLED', footer: '', autoPrint: true },
+  refundSlip: { title: 'CREDIT NOTE (REFUND)', footer: '', signature: true, autoPrint: true },
+  payments: [{ id: 'cash', label: 'Cash', active: true }, { id: 'upi', label: 'UPI', active: true }, { id: 'card', label: 'Card', active: true }, { id: 'other', label: 'Other', active: true }],
   pos: {
-    halfRule: 'higher',
+    stockWhen: 'bill',
+    printDayReport: true,
     defaultType: 'takeaway',
     tables: [],
     cashierMaxDiscountBps: 1000,
@@ -67,13 +90,15 @@ export const DEFAULT_SETTINGS: Settings = {
     expenseCategories: ['Ingredients', 'Gas', 'Electricity', 'Rent', 'Salaries', 'Repairs', 'Packaging', 'Transport', 'Other'],
   },
   loyalty: { enabled: false, earnPer100: 5, pointValue: 25, minRedeem: 50 },
+  backup: { keepDays: 30, folder: '' },
+  permissions: {},
 }
 
 /** Fill in anything a saved copy does not have yet, e.g. after an update. */
 export function withDefaults(saved: unknown): Settings {
   const s = (saved ?? {}) as Record<string, object>
   return Object.fromEntries(
-    Object.entries(DEFAULT_SETTINGS).map(([k, d]) => [k, { ...d, ...s[k] }]),
+    Object.entries(DEFAULT_SETTINGS).map(([k, d]) => [k, Array.isArray(d) ? (s[k] ?? d) : { ...d, ...s[k] }]),
   ) as unknown as Settings
 }
 

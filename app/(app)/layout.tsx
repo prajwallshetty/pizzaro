@@ -6,9 +6,10 @@ import { guard } from '@/lib/server/page'
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await guard('any')
+  const s = await getSettings(getDb())
   return (
-    <UserProvider user={user}>
-      <Shell user={user} shop={(await getSettings(getDb())).shop.name} cloud={isCloudView()}>{children}</Shell>
+    <UserProvider user={user} methods={s.payments}>
+      <Shell user={user} shop={s.shop.name} logo={s.shop.logo} cloud={isCloudView()}>{children}</Shell>
     </UserProvider>
   )
 }

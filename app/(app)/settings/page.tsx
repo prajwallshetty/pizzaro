@@ -8,7 +8,7 @@ import { version } from '@/package.json'
 
 export const metadata: Metadata = { title: 'Settings' }
 export default async function Page() {
-  await guard('settings')
+  const user = await guard('settings')
   if (isCloudView()) redirect('/')
-  return <SettingsScreen first={await getSettings(getDb())} version={version} />
+  return <SettingsScreen first={await getSettings(getDb())} version={version} role={user.role} />
 }

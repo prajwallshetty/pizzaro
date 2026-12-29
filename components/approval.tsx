@@ -8,7 +8,7 @@ import { useUser } from './user'
 export function useApproval(perm: Perm) {
   const user = useUser()
   const [pin, setPin] = useState('')
-  const needed = !can(user.role, perm)
+  const needed = !can(user, perm)
   return {
     needed, pin: needed ? pin : undefined, ready: !needed || pin.length >= 4, clear: () => setPin(''),
     field: needed ? (

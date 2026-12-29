@@ -22,11 +22,11 @@ if (!process.env.DATABASE_URL) {
 }
 migrate(process.env.DATABASE_URL)
 
-const port = process.env.PORT || '3000'
+const port = (process.env.PORT ||= '3000')
 // Only this computer by default. HOST=0.0.0.0 opens it to the shop network.
-const host = process.env.HOST || '127.0.0.1'
+process.env.HOST ||= '127.0.0.1'
 const services = [
-  { name: 'web', args: ['node_modules/next/dist/bin/next', dev ? 'dev' : 'start', '-p', port, '-H', host] },
+  { name: 'web', args: ['scripts/web.mjs'] },
   // The cloud copy only shows data, so it has nothing to print.
   ...(process.env.POS_CLOUD_VIEW === '1' ? [] : [{ name: 'service', args: ['--import', 'tsx', 'service/index.ts'] }]),
 ]
@@ -49,7 +49,7 @@ function start(s) {
   })
 }
 services.forEach(start)
-console.log(`[run] PizzaPOS: http://localhost:${port}`)
+console.log(`[run] PIZZARO POS: http://localhost:${port}`)
 
 async function finish() {
   await database?.stop().catch(() => {})

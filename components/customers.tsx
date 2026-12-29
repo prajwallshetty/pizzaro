@@ -11,7 +11,7 @@ import { StatusBadge } from './orders'
 import { Button } from './ui/button'
 import { Badge, Card, Empty, Loading, PageHead, td, th } from './ui/card'
 import { Dialog } from './ui/dialog'
-import { Field, Input, Textarea } from './ui/form'
+import { Field, Input, Select, Textarea } from './ui/form'
 import { useUser } from './user'
 
 type Customer = OutputOf<'customers.get'>['customer']
@@ -52,7 +52,7 @@ function Profile({ id, loyalty, cloud, onClose, onEdit }: { id: number; loyalty:
     <Dialog open onClose={onClose} title={c.name} className="sm:max-w-2xl">
       <div className="space-y-5 overflow-y-auto p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <p className="text-sm"><b className="num text-base">{c.mobile}</b><span className="block text-muted-foreground">{c.address}</span>{c.gstin && <span className="block">GSTIN {c.gstin}</span>}{c.note && <span className="block">{c.note}</span>}</p>
+          <p className="text-sm"><b className="num text-base">{c.mobile}</b><span className="block text-muted-foreground">{c.address}</span>{c.gstin && <span className="block">GSTIN {c.gstin}</span>}{c.birthday && <span className="block">Birthday {birthdayText(c.birthday)}</span>}{c.note && <span className="block">{c.note}</span>}</p>
           <div className="flex items-center gap-2">{loyalty && <Badge tone="lavender">{c.points} points</Badge>}{!cloud && <Button size="sm" variant="outline" onClick={() => onEdit(c)}><Pencil /> Edit</Button>}</div>
         </div>
         {data.favourites.length > 0 && <div><h3 className="mb-2 text-sm font-bold">Orders most often</h3><div className="flex flex-wrap gap-2">{data.favourites.map((f) => <Badge key={f.name}>{f.name}, {f.qty}</Badge>)}</div></div>}
@@ -71,12 +71,13 @@ function Profile({ id, loyalty, cloud, onClose, onEdit }: { id: number; loyalty:
 function EditCustomer({ c, onClose, onDone }: { c: Customer | null; onClose: () => void; onDone: () => void }) {
   const user = useUser()
   const [x, setX] = useState({ name: c?.name ?? '', mobile: c?.mobile ?? '', address: c?.address ?? '', gstin: c?.gstin ?? '', note: c?.note ?? '' })
+  const [birthday, setBirthday] = useState(c?.birthday ?? '')
   const [off, setOff] = useState(c?.discountBps ? String(c.discountBps / 100) : '')
   const { busy, submit } = useSubmit()
   const input = (k: 'name' | 'mobile' | 'gstin' | 'note', max: number) => ({ value: x[k], maxLength: max, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setX({ ...x, [k]: e.target.value }) })
   return (
     <Dialog open onClose={onClose} title={c ? 'Edit customer' : 'Add customer'}>
-      <form className="space-y-4 overflow-y-auto p-6" onSubmit={async (e) => (e.preventDefault(), (await submit(() => call('customers.save', { id: c?.id ?? null, ...x, discountBps: Math.round(Number(off || 0) * 100) }), 'Customer saved')) && onDone())}>
+      <form className="space-y-4 overflow-y-auto p-6" onSubmit={async (e) => (e.preventDefault(), (await submit(() => call('customers.save', { id: c?.id ?? null, ...x, birthday: birthday || null, discountBps: Math.round(Number(off || 0) * 100) }), 'Customer saved')) && onDone())}>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Name"><Input required autoFocus {...input('name', 60)} /></Field>
           <Field label="Mobile"><Input required inputMode="tel" {...input('mobile', 15)} /></Field>
@@ -84,11 +85,37 @@ function EditCustomer({ c, onClose, onDone }: { c: Customer | null; onClose: () 
         <Field label="Address"><Textarea value={x.address} maxLength={200} onChange={(e) => setX({ ...x, address: e.target.value })} /></Field>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="GSTIN" hint="For business customers"><Input {...input('gstin', 15)} /></Field>
-          <Field label="Standing discount, %" hint={can(user.role, 'customers.edit') ? 'Offered on every bill' : 'Only a manager can change this'}><Input inputMode="decimal" disabled={!can(user.role, 'customers.edit')} value={off} onChange={(e) => setOff(e.target.value)} /></Field>
+          <Field label="Standing discount, %" hint={can(user, 'customers.edit') ? 'Offered on every bill' : 'Only a manager can change this'}><Input inputMode="decimal" disabled={!can(user, 'customers.edit')} value={off} onChange={(e) => setOff(e.target.value)} /></Field>
         </div>
-        <Field label="Note"><Input {...input('note', 200)} /></Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Birthday value={birthday} onChange={setBirthday} />
+          <Field label="Note"><Input {...input('note', 200)} /></Field>
+        </div>
         <Button type="submit" className="w-full" disabled={busy}>Save</Button>
       </form>
     </Dialog>
+  )
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+const birthdayText = (v: string) => `${Number(v.slice(3))} ${MONTHS[Number(v.slice(0, 2)) - 1]}`
+/** Day and month only: nobody has to say how old they are. */
+export function Birthday({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [x, setX] = useState({ month: value.slice(0, 2), day: value.slice(3) })
+  const set = (c: Partial<typeof x>) => {
+    const n = { ...x, ...c }
+    setX(n)
+    onChange(n.month && n.day ? `${n.month}-${n.day}` : '')
+  }
+  const two = (n: number) => String(n).padStart(2, '0')
+  const days = x.month === '02' ? 29 : ['04', '06', '09', '11'].includes(x.month) ? 30 : 31
+  return (
+    <fieldset>
+      <legend className="mb-1.5 text-sm font-semibold">Birthday (optional)</legend>
+      <div className="flex gap-2">
+        <Select aria-label="Day" className="w-20" value={x.day} onChange={(e) => set({ day: e.target.value })}><option value="">Day</option>{Array.from({ length: days }, (_, i) => <option key={i} value={two(i + 1)}>{i + 1}</option>)}</Select>
+        <Select aria-label="Month" className="flex-1" value={x.month} onChange={(e) => set({ month: e.target.value, ...(Number(x.day) > (e.target.value === '02' ? 29 : ['04', '06', '09', '11'].includes(e.target.value) ? 30 : 31) ? { day: '' } : {}) })}><option value="">Month</option>{MONTHS.map((m, i) => <option key={m} value={two(i + 1)}>{m}</option>)}</Select>
+      </div>
+    </fieldset>
   )
 }

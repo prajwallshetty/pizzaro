@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { cancelOrder, getOrder, refundOrder, saveOrder, splitOrder } from '@/lib/server/orders'
+import { cancelOrder, getOrder, mergeOrders, refundOrder, saveOrder, splitOrder } from '@/lib/server/orders'
 import { closeShift, openShift } from '@/lib/server/register'
 import type { KotLine } from '@/lib/types'
 import { draft, newShop, NOON, ref, sell, type Shop } from './helpers'
@@ -14,22 +14,16 @@ afterAll(() => shop.close())
 
 const kots = async (orderId: number) =>
   (await shop.db.kot.findMany({ where: { orderId }, orderBy: { id: 'asc' } })).map((k) => ({ kind: k.kind, lines: (k.lines as KotLine[]).map((l) => `${l.qty} ${l.name}`) }))
-const save = (o: Parameters<typeof saveOrder>[1], allow = true) => saveOrder(shop.db, o, shop.who, { discount: allow }, NOON)
+const save = (o: Parameters<typeof saveOrder>[1], allow = true) => saveOrder(shop.db, o, shop.who, { discount: allow, free: allow }, NOON)
 
 describe('billing', () => {
   it('saves bill, payment, invoice number, KOT and print jobs together', async () => {
     const o = await sell(shop, [shop.line('Margherita', { s: 'M', modIds: [shop.mod('Extra Cheese')], qty: 2 }), shop.line('Cola')])
     // (279 + 60) x 2 + 60 = 738; GST 5% = 36.90; 774.90 -> 775
-    expect(o).toMatchObject({ status: 'confirmed', subtotal: 738_00, cgst: 18_45, sgst: 18_45, roundOff: 10, total: 775_00, invoiceNo: 'PZ/26-27/000001', orderNo: '001' })
+    expect(o).toMatchObject({ status: 'confirmed', subtotal: 738_00, cgst: 18_45, sgst: 18_45, roundOff: 10, total: 775_00, invoiceNo: 'INV/26-27/000001', orderNo: '001' })
     expect(o.payments).toEqual([{ method: 'cash', amount: 775_00, ref: '' }])
     const jobs = await shop.db.printJob.findMany({ where: { orderId: o.id }, include: { printer: true }, orderBy: { id: 'asc' } })
     expect(jobs.map((j) => [j.kind, j.printer?.name])).toEqual([['kot', 'Oven'], ['kot', 'Bar'], ['receipt', 'Till']])
-  })
-
-  it('charges the dearer half of a half-and-half pizza', async () => {
-    const o = await sell(shop, [shop.line('Margherita', { s: 'L', halfId: shop.id('Chicken Pepperoni') })])
-    expect(o.items[0]).toMatchObject({ name: 'Half Margherita / Half Chicken Pepperoni', unitPrice: 729_00 })
-    expect(o.items[0].parts.map((p) => p.share)).toEqual([0.5, 0.5])
   })
 
   it('prices a combo with its extras and sends each part to its own kitchen', async () => {
@@ -196,4 +190,64 @@ it('earns, spends and takes back loyalty points', async () => {
   await cancelOrder(shop.db, { orderId: b.id, reason: 'mistake', restock: true }, shop.who, 'Boss', true, NOON)
   expect(await points()).toBe(29)
   await expect(sell(shop, [shop.line('Cola')], { customerId: c.id, points: 500, expectedTotal: 1 })).rejects.toThrow('only 29 points')
+})
+
+describe('coupons, birthdays and complimentary items', () => {
+  const customer = (mobile: string, birthday: string | null = null) => shop.db.customer.create({ data: { name: 'Meera', mobile, birthday } })
+
+  it('takes a coupon only with its code, and only as often as allowed', async () => {
+    const offer = await shop.db.offer.create({ data: { name: 'Welcome', code: 'HELLO50', isPercent: false, value: 50_00, minBill: 0, days: [], maxUses: 2, maxPerCustomer: 1 } })
+    const use = (customerId: number | null, code?: string) => sell(shop, [shop.line('Cola', { qty: 2 })], { customerId, discount: { kind: 'offer', value: 0, offerId: offer.id, code } })
+    const [a, b, c] = [await customer('9000000001'), await customer('9000000002'), await customer('9000000003')]
+    await expect(use(a.id)).rejects.toThrow('code is not right')
+    await expect(use(null, 'HELLO50')).rejects.toThrow('Add the customer first')
+    expect(await use(a.id, 'hello50')).toMatchObject({ billDiscount: 50_00, couponCode: 'HELLO50' })
+    await expect(use(a.id, 'HELLO50')).rejects.toThrow('already used')
+    // Two tills at the same moment, with one use left.
+    const both = await Promise.allSettled([use(b.id, 'HELLO50'), use(c.id, 'HELLO50')])
+    expect(both.filter((x) => x.status === 'fulfilled')).toHaveLength(1)
+  })
+
+  it('gives a birthday offer only close to the birthday', async () => {
+    const offer = await shop.db.offer.create({ data: { name: 'Birthday', isPercent: true, value: 1000, minBill: 0, days: [], birthdayDays: 3 } })
+    const discount = { kind: 'offer' as const, value: 0, offerId: offer.id }
+    const [near, far] = [await customer('9000000011', '01-01'), await customer('9000000012', '01-10')] // the bill is on 30 December
+    expect((await sell(shop, [shop.line('Cola')], { customerId: near.id, discount })).billDiscount).toBe(6_00)
+    await expect(save({ ...(await draft(shop, [shop.line('Cola')])), customerId: far.id, discount })).rejects.toThrow('birthday')
+  })
+
+  it('gives an item away for nothing, with approval, and still tells the kitchen', async () => {
+    const lines = [shop.line('Cola'), shop.line('Brownie', { free: true })]
+    await expect(save(await draft(shop, lines), false)).rejects.toMatchObject({ code: 'APPROVAL_NEEDED' })
+    const o = (await save(await draft(shop, lines))).order
+    expect(o.subtotal).toBe(60_00)
+    expect(o.items[1]).toMatchObject({ name: 'Brownie', unitPrice: 0, netTotal: 0 })
+    expect(o.items[1].freeValue).toBeGreaterThan(0)
+    expect((await kots(o.id)).flatMap((k) => k.lines)).toContain('1 Brownie')
+  })
+
+  it('refuses a payment method that is not set up', async () => {
+    await expect(sell(shop, [shop.line('Cola')], { payments: [{ method: 'crypto', amount: 63_00, ref: '' }] })).rejects.toThrow()
+  })
+})
+
+it('joins two tables into one bill without cooking anything again', async () => {
+  const a = (await save(await draft(shop, [shop.line('Farmhouse', { s: 'S' })], { mode: 'kitchen', type: 'dine_in', tableName: '1' }))).order
+  const b = (await save(await draft(shop, [shop.line('Brownie', { qty: 2 })], { mode: 'kitchen', type: 'dine_in', tableName: '2' }))).order
+  const m = { orderId: a.id, version: a.version, otherId: b.id }
+  const all = await mergeOrders(shop.db, m, shop.who, NOON)
+  expect(all.items.map((i) => [i.name, i.qty, i.sentQty])).toEqual([['Farmhouse', 1, 1], ['Brownie', 2, 2]])
+  expect(all.subtotal).toBe(a.subtotal + b.subtotal)
+  expect(await getOrder(shop.db, b.id)).toMatchObject({ status: 'cancelled', mergedIntoId: a.id, total: 0 })
+  expect((await mergeOrders(shop.db, m, shop.who, NOON)).items).toHaveLength(2) // pressed twice
+  expect((await kots(a.id))[1]).toEqual({ kind: 'change', lines: [`0 Order ${b.orderNo} is now part of order ${a.orderNo}`] })
+  const paid = (await save(await draft(shop, all.items.map((i) => ({ ...i.config, itemId: i.id, qty: i.qty })), { clientRef: all.clientRef, version: all.version, type: 'dine_in', tableName: '1' }))).order
+  expect(paid.status).toBe('confirmed')
+  expect(await kots(a.id)).toHaveLength(2)
+})
+
+it('sells nothing from a part of the menu that is switched off', async () => {
+  await shop.db.category.updateMany({ where: { name: 'Drinks' }, data: { available: false } })
+  await expect(sell(shop, [shop.line('Cola')])).rejects.toMatchObject({ code: 'SOLD_OUT' })
+  await shop.db.category.updateMany({ where: { name: 'Drinks' }, data: { available: true } })
 })
