@@ -6,6 +6,9 @@ const config: NextConfig = {
   // Files read at run time, which a serverless build would otherwise leave out.
   outputFileTracingIncludes: { '/**': ['./public/brand/logo.png', './node_modules/dejavu-fonts-ttf/ttf/*.ttf'] },
   devIndicators: false,
+  // Going back to a screen within half a minute uses what is already here, so it opens at once.
+  // Anything saved on this device throws that away (useSubmit), and lists are asked for again anyway.
+  experimental: { staleTimes: { dynamic: 30 } },
   images: { unoptimized: true },
   async headers() {
     return [

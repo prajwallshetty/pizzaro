@@ -174,6 +174,8 @@ Create a PostgreSQL 15+ database with any provider and turn on its backups. Impo
 | `DIRECT_DATABASE_URL` | Only if `DATABASE_URL` is a pooler: the direct address, used to update the database |
 | `POS_TIMEZONE` | For example `Asia/Kolkata` |
 
+Put the app and the database in the same region (Vercel: Settings, Functions). This matters more for speed than anything else, because one screen asks the database many times.
+
 Production builds update the database by themselves; preview builds never touch it.
 
 > **A new, empty database has no account to sign in with**: the first-run setup screen has been removed. Use a database that already has your staff (see *Moving an existing shop online*). The sign-in page is public and lists staff names, so give everyone a long PIN.

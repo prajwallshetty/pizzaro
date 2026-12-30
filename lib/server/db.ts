@@ -9,7 +9,7 @@ export { Prisma }
 
 export { dataDir }
 
-export const connect = (url: string): DB => new PrismaClient({ adapter: new PrismaPg({ connectionString: url, max: process.env.VERCEL ? 3 : 10 }) })
+export const connect = (url: string): DB => new PrismaClient({ adapter: new PrismaPg({ connectionString: url, max: process.env.VERCEL ? 8 : 10, idleTimeoutMillis: 60_000 }) }) // opening a new connection to a cloud database is slow
 
 const g = globalThis as { __posDb?: DB }
 export function getDb(): DB {
@@ -21,6 +21,14 @@ export const inTx = <T>(db: DB, fn: (tx: Tx) => Promise<T>): Promise<T> =>
   db.$transaction(fn, { maxWait: 5000, timeout: 15000 })
 
 export const isUniqueError = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002'
+
+/** Independent reads at the same time. Inside a transaction there is one connection, so there they take turns. */
+export async function together<T extends unknown[]>(db: Tx, ...reads: { [K in keyof T]: () => PromiseLike<T[K]> }): Promise<T> {
+  if ('$connect' in db) return Promise.all(reads.map((r) => r())) as Promise<T>
+  const out: unknown[] = []
+  for (const r of reads) out.push(await r())
+  return out as T
+}
 
 export async function getSettings(db: Tx): Promise<Settings> {
   return withDefaults((await db.setting.findUnique({ where: { id: 'settings' } }))?.value)

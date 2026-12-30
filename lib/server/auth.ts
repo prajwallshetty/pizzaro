@@ -94,9 +94,10 @@ export async function logout(db: DB) {
 export async function sessionUser(db: DB = getDb()): Promise<SessionUser | null> {
   const token = (await cookies()).get(COOKIE)?.value
   if (!token) return null
-  const s = await db.session.findUnique({ where: { id: sha(token) }, include: { user: true } })
+  // Both at once: this runs before every request.
+  const [s, settings] = await Promise.all([db.session.findUnique({ where: { id: sha(token) }, include: { user: true } }), getSettings(db)])
   if (!s || s.expiresAt < new Date() || !s.user.active) return null
-  return { id: s.user.id, name: s.user.name, role: s.user.role, perms: permsOf(s.user.role, (await getSettings(db)).permissions) }
+  return { id: s.user.id, name: s.user.name, role: s.user.role, perms: permsOf(s.user.role, settings.permissions) }
 }
 
 /** Who allows this: the user, or the manager whose PIN was typed. */

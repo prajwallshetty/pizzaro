@@ -1,5 +1,5 @@
 import type { Menu } from '../types'
-import type { Tx } from './db'
+import { together, type Tx } from './db'
 
 const priceMap = (rows: { sizeId: number; price: number }[]) => Object.fromEntries(rows.map((r) => [r.sizeId, r.price]))
 
@@ -7,16 +7,18 @@ const priceMap = (rows: { sizeId: number; price: number }[]) => Object.fromEntri
 export async function getMenu(db: Tx, all = false): Promise<Menu> {
   const where = all ? {} : { active: true }
   const orderBy = [{ sort: 'asc' as const }, { id: 'asc' as const }]
-  // One after another: this also runs inside transactions, which have a single connection.
-  const sizes = await db.size.findMany({ where, orderBy })
-  const categories = await db.category.findMany({ where, orderBy })
-  const products = await db.product.findMany({
-    where,
-    orderBy,
-    include: { prices: true, groups: true, slots: { orderBy, include: { options: { orderBy: { id: 'asc' } } } } },
-  })
-  const groups = await db.modifierGroup.findMany({ where, orderBy, include: { modifiers: { where, orderBy, include: { prices: true } } } })
-  const offers = await db.offer.findMany({ where, orderBy })
+  const [sizes, categories, products, groups, offers] = await together(
+    db,
+    () => db.size.findMany({ where, orderBy }),
+    () => db.category.findMany({ where, orderBy }),
+    () => db.product.findMany({
+      where,
+      orderBy,
+      include: { prices: true, groups: true, slots: { orderBy, include: { options: { orderBy: { id: 'asc' } } } } },
+    }),
+    () => db.modifierGroup.findMany({ where, orderBy, include: { modifiers: { where, orderBy, include: { prices: true } } } }),
+    () => db.offer.findMany({ where, orderBy }),
+  )
   return {
     sizes,
     categories,
