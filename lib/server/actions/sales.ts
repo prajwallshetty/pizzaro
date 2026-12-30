@@ -3,12 +3,12 @@ import { AppError } from '../../errors'
 import { can } from '../../perms'
 import { formatWhen } from '../../time'
 import type { KotLine } from '../../types'
-import { approver, type SessionUser } from '../auth'
+import { approver, confirmOwnPin, type SessionUser } from '../auth'
 import { audit, inTx, type DB } from '../db'
 import { acknowledgeJob, jobsForOrder, printStatus, requestPrint, retryJob } from '../jobs'
 import { owed } from '../books'
 import { prepareShare, revokeLinks, sharesOf } from '../share'
-import { attachCustomer, attachSchema, cancelOrder, cancelSchema, getOrder, listOrders, listSchema, mergeOrders, mergeSchema, offerUsedUp, refundOrder, refundSchema, saveOrder, saveSchema, splitOrder, splitSchema } from '../orders'
+import { attachCustomer, attachSchema, cancelOrder, cancelSchema, deleteOrder, getOrder, listOrders, listSchema, mergeOrders, mergeSchema, offerUsedUp, refundOrder, refundSchema, saveOrder, saveSchema, splitOrder, splitSchema } from '../orders'
 import { command, query } from './define'
 
 const id = z.number().int().positive()
@@ -43,7 +43,14 @@ export const sales = {
       log: log.map((l) => ({ id: l.id, when: formatWhen(l.at), user: l.userName, text: l.summary })),
     }
   }),
-  'orders.list': query('pos', listSchema, async ({ db, input }) => listOrders(db, input)),
+  'orders.list': query('pos', listSchema, async ({ db, input, user }) => {
+    if (input.status === 'deleted' && !can(user, 'bill.delete')) throw new AppError(403, 'FORBIDDEN', 'You may not see deleted bills.')
+    return listOrders(db, input)
+  }),
+  'orders.delete': command('bill.delete', cancelSchema.and(z.object({ pin: z.string().min(1, 'Type your PIN').max(12) })), async ({ db, input: { pin: p, ...c }, user, now }) => {
+    await confirmOwnPin(db, user, p)
+    await deleteOrder(db, c, user, now)
+  }),
   'orders.cancel': command('pos', cancelSchema.and(z.object({ pin })), async ({ db, input: { pin: p, ...c }, user, now }) => {
     const { status } = await getOrder(db, c.orderId)
     const by = status === 'held' ? user : await need(db, user, 'bill.cancel', p)

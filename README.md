@@ -63,6 +63,7 @@ Environment variables, or lines in a `.env` file in this folder. [.env.example](
 - **Coupons** are typed in under *Discount*. **Complimentary** items are made and served but cost nothing.
 - **Split**: by items into two bills (*Split*), or by amount, people or method while paying.
 - **After a bill is confirmed it cannot be edited.** A manager can cancel it while the shift is open, or refund all or part of it at any time.
+- **Deleting a bill** asks for the PIN of the person who is signed in (owner and manager, unless Settings says otherwise). It is cancelled first, then hidden from the lists. Its number is not used again, and it stays under *Orders, Deleted*, in the cancelled orders report and in the activity log. After the register is closed, refund the bill first.
 - **Discounts** above the cashier limit, cancellations and refunds ask for a manager's PIN. Everything lands in the activity log.
 
 These are the usual permissions; a super admin can change them.

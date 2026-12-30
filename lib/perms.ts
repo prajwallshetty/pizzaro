@@ -6,6 +6,7 @@ export const PERMS = {
   pos: ['Take orders and bill', ['manager', 'cashier']],
   kitchen: ['Kitchen screen and reprinting tickets', ['manager', 'cashier', 'kitchen']],
   'bill.cancel': ['Cancel bills and orders the kitchen has', ['manager']],
+  'bill.delete': ['Delete bills, with their own PIN', ['manager']],
   'bill.refund': ['Refund bills', ['manager']],
   'bill.free': ['Give items away (complimentary)', ['manager']],
   'discount.any': ['Discounts above the cashier limit', ['manager']],

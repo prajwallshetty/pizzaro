@@ -1,5 +1,5 @@
 'use client'
-import { FileText, Pencil, Printer, RotateCcw, Search, Undo2, XCircle } from 'lucide-react'
+import { FileText, Pencil, Printer, RotateCcw, Search, Trash2, Undo2, XCircle } from 'lucide-react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useEffect, useState } from 'react'
@@ -20,7 +20,8 @@ import { Dialog } from './ui/dialog'
 import { useMethods, useUser } from './user'
 import { Field, Input, Segmented, Select, Toggle } from './ui/form'
 
-export function StatusBadge({ o }: { o: Pick<OrderRow, 'status' | 'refunded' | 'total' | 'mergedIntoId'> }) {
+export function StatusBadge({ o }: { o: Pick<OrderRow, 'status' | 'refunded' | 'total' | 'mergedIntoId'> & { deleted?: boolean } }) {
+  if (o.deleted) return <Badge tone="bad">Deleted</Badge>
   if (o.status === 'cancelled') return o.mergedIntoId ? <Badge>Joined</Badge> : <Badge tone="bad">Cancelled</Badge>
   if (o.status === 'held') return <Badge>On hold</Badge>
   if (o.status === 'open') return <Badge tone="blue">In kitchen</Badge>
@@ -28,7 +29,7 @@ export function StatusBadge({ o }: { o: Pick<OrderRow, 'status' | 'refunded' | '
   return <Badge tone="good">Paid</Badge>
 }
 
-type Status = '' | 'unpaid' | 'confirmed' | 'cancelled' | 'refunded'
+type Status = '' | 'unpaid' | 'confirmed' | 'cancelled' | 'refunded' | 'deleted'
 
 export function Orders({ today, reasons, cloud }: { today: string; reasons: string[]; cloud: boolean }) {
   const params = useSearchParams()
@@ -43,6 +44,7 @@ export function Orders({ today, reasons, cloud }: { today: string; reasons: stri
   const { data, error, reload, setData } = useAction('orders.list', filter, 15_000)
   const { busy, submit } = useSubmit()
   const { label } = useMethods()
+  const user = useUser()
   useEffect(() => {
     if (params.get('open')) (setOpen(Number(params.get('open'))), router.replace('/orders'))
   }, [params, router])
@@ -56,7 +58,7 @@ export function Orders({ today, reasons, cloud }: { today: string; reasons: stri
             <Search className="absolute top-3.5 left-4 size-4 text-muted-foreground" />
             <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Order, bill number, mobile, name or table" aria-label="Search orders" className="rounded-full pl-11" />
           </div>
-          <Segmented label="Status" value={status} onChange={setStatus} options={[{ value: '', label: 'All' }, { value: 'unpaid', label: 'Unpaid' }, { value: 'confirmed', label: 'Paid' }, { value: 'cancelled', label: 'Cancelled' }, { value: 'refunded', label: 'Refunded' }]} />
+          <Segmented label="Status" value={status} onChange={setStatus} options={[{ value: '', label: 'All' }, { value: 'unpaid', label: 'Unpaid' }, { value: 'confirmed', label: 'Paid' }, { value: 'cancelled', label: 'Cancelled' }, { value: 'refunded', label: 'Refunded' }, ...(can(user, 'bill.delete') ? [{ value: 'deleted' as const, label: 'Deleted' }] : [])]} />
           <Select aria-label="Order type" value={type} onChange={(e) => setType(e.target.value as OrderType)} className="w-36"><option value="">All types</option>{ORDER_TYPES.map((t) => <option key={t} value={t}>{TYPE_LABEL[t]}</option>)}</Select>
           <Input type="date" aria-label="From date" className="w-40" value={from} onChange={(e) => setFrom(e.target.value)} />
           <Input type="date" aria-label="To date" className="w-40" value={to} onChange={(e) => setTo(e.target.value)} />
@@ -98,19 +100,21 @@ export function OrderDialog({ id, reasons, cloud, onClose }: { id: number; reaso
   const { data, error, reload } = useAction('orders.detail', { id }, 3000)
   const { busy, submit } = useSubmit()
   const { label } = useMethods()
-  const [mode, setMode] = useState<null | 'cancel' | 'refund'>(null)
+  const [mode, setMode] = useState<null | 'cancel' | 'refund' | 'delete'>(null)
+  const user = useUser()
   if (!data) return <Dialog open onClose={onClose} title="Order">{error ? <Empty title="Could not open this order">{error}</Empty> : <Loading />}</Dialog>
   const o = data.order
   const back = () => (setMode(null), void reload())
   if (mode === 'cancel') return <CancelDialog o={o} reasons={reasons} onClose={back} />
   if (mode === 'refund') return <RefundDialog o={o} onClose={back} />
+  if (mode === 'delete') return <DeleteDialog o={o} reasons={reasons} onClose={back} onDone={onClose} />
   const print = (what: Parameters<typeof call<'orders.print'>>[1]) => submit(() => call('orders.print', what), 'Sent to the printer').then(reload)
   const unpaid = o.status === 'held' || o.status === 'open'
   return (
     <Dialog open onClose={onClose} title={`Order ${o.orderNo}${o.tableName ? `, table ${o.tableName}` : ''}`} className="sm:max-w-3xl">
       <div className="grid gap-6 overflow-y-auto p-6 md:grid-cols-[1.3fr_1fr]">
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2 text-sm"><StatusBadge o={o} /><Badge>{TYPE_LABEL[o.type]}</Badge>{o.invoiceNo && <span className="num font-semibold">{o.invoiceNo}</span>}<span className="text-muted-foreground">{o.confirmedWhen ?? o.createdWhen}, {o.userName}</span></div>
+          <div className="flex flex-wrap items-center gap-2 text-sm"><StatusBadge o={{ ...o, deleted: !!o.deletedWhen }} /><Badge>{TYPE_LABEL[o.type]}</Badge>{o.invoiceNo && <span className="num font-semibold">{o.invoiceNo}</span>}<span className="text-muted-foreground">{o.confirmedWhen ?? o.createdWhen}, {o.userName}</span></div>
           {(o.customerName || o.mobile) && <p className="text-sm"><b>{o.customerName}</b> {o.mobile}{o.address && <span className="block text-muted-foreground">{o.address}</span>}</p>}
           <ul className="divide-y border-y">
             {o.items.map((i) => (
@@ -127,6 +131,7 @@ export function OrderDialog({ id, reasons, cloud, onClose }: { id: number; reaso
           </dl>
           {o.note && <p className="rounded-xl bg-muted px-3 py-2 text-sm">Note: {o.note}</p>}
           {o.cancelledWhen && <p className="rounded-xl bg-danger-soft px-3 py-2 text-sm text-danger">Cancelled {o.cancelledWhen} by {o.cancelledBy}: {o.cancelReason}</p>}
+          {o.deletedWhen && <p className="rounded-xl bg-danger-soft px-3 py-2 text-sm text-danger">Deleted {o.deletedWhen} by {o.deletedBy}. It is not in the lists any more.</p>}
           {o.mergedIntoId && <Link href={`/orders?open=${o.mergedIntoId}`} className="block text-sm font-bold underline">Open the order it was joined with</Link>}
           {o.refunds.map((r) => (
             <div key={r.id} className="flex items-center justify-between gap-2 rounded-xl bg-warning-soft px-3 py-2 text-sm text-warning">
@@ -144,6 +149,7 @@ export function OrderDialog({ id, reasons, cloud, onClose }: { id: number; reaso
               <Button variant="outline" disabled={busy || !data.kots.length || o.status === 'cancelled'} onClick={() => print({ kind: 'kot', orderId: o.id })}><RotateCcw /> KOT</Button>
                             {o.status === 'confirmed' && o.refunded < o.total && <Button variant="danger-outline" onClick={() => setMode('refund')}><Undo2 /> Refund</Button>}
               {(unpaid || (o.status === 'confirmed' && o.shiftOpen && !o.refunded)) && <Button variant="danger-outline" onClick={() => setMode('cancel')}><XCircle /> Cancel</Button>}
+              {can(user, 'bill.delete') && !o.deletedWhen && <Button variant="danger" className="col-span-2" onClick={() => setMode('delete')}><Trash2 /> Delete</Button>}
             </div>
           )}
           <div className="grid grid-cols-2 gap-2">
@@ -214,6 +220,40 @@ function CancelDialog({ o, reasons, onClose }: { o: OrderDTO; reasons: string[];
         {ask && approval.field}
         <Button type="submit" variant="danger" className="w-full" disabled={busy || reason.trim().length < 3 || (ask && !approval.ready)}>Cancel this order</Button>
       </form>
+    </Dialog>
+  )
+}
+
+function DeleteDialog({ o, reasons, onClose, onDone }: { o: OrderDTO; reasons: string[]; onClose: () => void; onDone: () => void }) {
+  const user = useUser()
+  const [reason, setReason] = useState('')
+  const [pin, setPin] = useState('')
+  const [made, setMade] = useState(false)
+  const { busy, submit } = useSubmit()
+  const what = o.invoiceNo ? `bill ${o.invoiceNo}` : `order ${o.orderNo}`
+  const paid = o.status === 'confirmed' && o.refunded < o.total
+  const refundFirst = paid && (!o.shiftOpen || o.refunded > 0)
+  return (
+    <Dialog open onClose={onClose} title={`Delete ${what}`}>
+      {refundFirst ? (
+        <div className="space-y-4 p-6">
+          <p>{o.refunded ? 'Part of this bill is refunded already.' : 'The cash register was closed after this bill, so its money is already counted.'} Refund all of it first, then you can delete it.</p>
+          <Button className="w-full" onClick={onClose}>Back to the bill</Button>
+        </div>
+      ) : (
+        <form className="space-y-4 overflow-y-auto p-6" onSubmit={async (e) => {
+          e.preventDefault()
+          if (await submit(async () => (await call('orders.delete', { orderId: o.id, reason, restock: !made, pin }), true), o.invoiceNo ? 'Bill deleted' : 'Order deleted')) onDone()
+          else setPin('')
+        }}>
+          <p className="rounded-2xl bg-warning-soft px-4 py-3 text-sm text-warning">{paid && <>Give the customer {rupees(o.total)} back. </>}It leaves the lists and the sales. {o.invoiceNo ? 'Its number is not used again, and the activity log keeps who deleted it.' : 'The activity log keeps who deleted it.'} This cannot be undone.</p>
+          <div className="flex flex-wrap gap-2">{reasons.map((r) => <button type="button" key={r} aria-pressed={reason === r} onClick={() => setReason(r)} className="h-10 rounded-full border px-4 text-sm font-semibold aria-pressed:bg-primary aria-pressed:text-white">{r}</button>)}</div>
+          <Field label="Reason"><Input required minLength={3} maxLength={140} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+          {(paid || o.status === 'open') && <Toggle label="The food was already made" hint="Its ingredients count as used" checked={made} onChange={setMade} />}
+          <Field label={`Your login PIN, ${user.name}`} hint="The PIN you sign in with"><Input required type="password" inputMode="numeric" autoComplete="off" maxLength={12} value={pin} onChange={(e) => setPin(e.target.value)} /></Field>
+          <Button type="submit" variant="danger" size="lg" className="w-full" disabled={busy || reason.trim().length < 3 || pin.length < 4}><Trash2 /> Delete {what}</Button>
+        </form>
+      )}
     </Dialog>
   )
 }

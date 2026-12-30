@@ -184,6 +184,8 @@ export type OrderDTO = {
   cancelledWhen: string | null
   cancelReason: string | null
   cancelledBy: string | null
+  deletedWhen: string | null
+  deletedBy: string | null
   mergedIntoId: number | null
   /** The quote printed on the bill. */
   quote: string

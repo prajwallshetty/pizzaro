@@ -317,53 +317,79 @@ export const cancelSchema = z.object({ orderId: id, reason: text(140).min(3, 'Gi
  */
 export async function cancelOrder(db: DB, input: unknown, who: Actor, approvedBy: string, mayCancelBill: boolean, now = Date.now()) {
   const c = cancelSchema.parse(input)
+  await inTx(db, (tx) => cancelIn(tx, c, who, approvedBy, mayCancelBill, now))
+  return getOrder(db, c.orderId)
+}
+
+async function cancelIn(tx: Tx, c: z.infer<typeof cancelSchema>, who: Actor, approvedBy: string, mayCancelBill: boolean, now: number) {
+  await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${c.orderId} FOR UPDATE`
+  const order = await tx.order.findUnique({ where: { id: c.orderId }, include: { ...itemInclude, shift: true } })
+  if (!order) throw new AppError(404, 'NOT_FOUND', 'Order not found.')
+  if (order.status === 'cancelled') throw new AppError(409, 'ALREADY_CANCELLED', 'This order is already cancelled.')
+  if (order.status !== 'held' && !mayCancelBill) throw new AppError(403, 'APPROVAL_NEEDED', "Cancelling needs a manager's PIN.")
+  const s = await getSettings(tx)
+  const info = { businessDate: businessDate(now, s.numbering.dayStartHour), userName: who.name, orderId: order.id }
+  if (order.status === 'confirmed') {
+    if (order.shift?.closedAt) throw new AppError(409, 'USE_REFUND', 'The shift for this bill is closed. Refund it instead.')
+    if (order.refunded) throw new AppError(409, 'USE_REFUND', 'Part of this bill is already refunded. Refund the rest instead.')
+    if (c.restock)
+      await consume(tx, order.items.map(toSold), 'sale_return', { ...info, note: 'Bill cancelled' })
+    if (order.customerId) {
+      await takeBackPoints(tx, order.customerId, order.pointsEarned, `Cancelled ${order.invoiceNo}`, order.id)
+      await movePoints(tx, order.customerId, order.points, `Returned from ${order.invoiceNo}`, order.id)
+    }
+    await reverse(tx, { source: `sale:${order.id}` }, { date: info.businessDate, memo: `Bill ${order.invoiceNo} cancelled: ${c.reason}`, user: who.name })
+  }
+  if (order.status === 'open') {
+    const note = `Order ${order.orderNo} cancelled`
+    await consume(tx, order.items.map((i) => ({ ...toSold(i), qty: i.stockQty })), 'sale_return', { ...info, note })
+    // The kitchen made it but nobody pays: the ingredients are gone all the same.
+    if (!c.restock) await consume(tx, order.items.map((i) => ({ ...toSold(i), qty: i.sentQty })), 'wastage', { ...info, note })
+  }
+  await tx.order.update({
+    where: { id: order.id },
+    data: { status: 'cancelled', cancelledAt: new Date(now), cancelReason: c.reason, cancelledBy: approvedBy, version: { increment: 1 } },
+  })
+  // Tickets that never reached a printer must not come out now; the others get a cancel ticket.
+  const jobs = await tx.printJob.findMany({ where: { orderId: order.id, kind: 'kot' } })
+  await tx.printJob.updateMany({ where: { orderId: order.id, kind: { in: ['kot', 'receipt'] }, status: { in: ['queued', 'failed'] } }, data: { status: 'cancelled' } })
+  const told = new Set(
+    (await tx.printJob.findMany({ where: { id: { in: jobs.map((j) => j.id) }, status: { in: ['printing', 'printed', 'uncertain'] } } })).map((j) => j.printerId),
+  )
+  const route = await router(tx, await getMenu(tx, true))
+  const lines = order.items.filter((i) => i.sentQty).flatMap((i) => kotLines(i, -i.sentQty, route)).filter((l) => told.has(l.printerId))
+  if (lines.length) await sendKot(tx, { ...order, note: c.reason }, lines, 'cancel')
+  if (order.status === 'confirmed' && s.cancelSlip.autoPrint) {
+    const printer = await receiptPrinter(tx)
+    if (printer) await enqueue(tx, { kind: 'cancel', printerId: printer.id, orderId: order.id, dedupeKey: `cancel:${order.id}` })
+  }
+  await audit(tx, who, order.invoiceNo ? 'bill.cancel' : 'order.cancel', `Order ${order.orderNo} (${rupees(order.total)}) cancelled: ${c.reason}`, {
+    orderId: order.id, detail: { approvedBy, stockReturned: c.restock },
+  })
+}
+
+/**
+ * Take a bill out of the lists. It is cancelled first, by the same rules, so stock, points,
+ * accounts and the drawer are right. The row stays, because every bill number must be explained.
+ */
+export async function deleteOrder(db: DB, input: unknown, who: Actor, now = Date.now()) {
+  const c = cancelSchema.parse(input)
   await inTx(db, async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${c.orderId} FOR UPDATE`
-    const order = await tx.order.findUnique({ where: { id: c.orderId }, include: { ...itemInclude, shift: true } })
-    if (!order) throw new AppError(404, 'NOT_FOUND', 'Order not found.')
-    if (order.status === 'cancelled') throw new AppError(409, 'ALREADY_CANCELLED', 'This order is already cancelled.')
-    if (order.status !== 'held' && !mayCancelBill) throw new AppError(403, 'APPROVAL_NEEDED', "Cancelling needs a manager's PIN.")
-    const s = await getSettings(tx)
-    const info = { businessDate: businessDate(now, s.numbering.dayStartHour), userName: who.name, orderId: order.id }
-    if (order.status === 'confirmed') {
-      if (order.shift?.closedAt) throw new AppError(409, 'USE_REFUND', 'The shift for this bill is closed. Refund it instead.')
-      if (order.refunded) throw new AppError(409, 'USE_REFUND', 'Part of this bill is already refunded. Refund the rest instead.')
-      if (c.restock)
-        await consume(tx, order.items.map(toSold), 'sale_return', { ...info, note: 'Bill cancelled' })
-      if (order.customerId) {
-        await takeBackPoints(tx, order.customerId, order.pointsEarned, `Cancelled ${order.invoiceNo}`, order.id)
-        await movePoints(tx, order.customerId, order.points, `Returned from ${order.invoiceNo}`, order.id)
-      }
-      await reverse(tx, { source: `sale:${order.id}` }, { date: info.businessDate, memo: `Bill ${order.invoiceNo} cancelled: ${c.reason}`, user: who.name })
+    const o = await tx.order.findUnique({ where: { id: c.orderId }, include: { shift: true } })
+    if (!o) throw new AppError(404, 'NOT_FOUND', 'Order not found.')
+    if (o.deletedAt) throw new AppError(409, 'ALREADY_DELETED', 'This bill is already deleted.')
+    // A free bill has nothing to refund, so once its register is closed it is only hidden.
+    const paidBack = o.status === 'confirmed' && o.refunded === o.total && (o.total > 0 || !!o.shift?.closedAt)
+    if (o.status !== 'cancelled' && !paidBack) {
+      if (o.status === 'confirmed' && (o.shift?.closedAt || o.refunded))
+        throw new AppError(409, 'REFUND_FIRST', `${o.refunded ? 'Part of this bill is refunded already' : 'The cash register was closed after this bill'}. Refund all of it first, then delete it.`)
+      await cancelIn(tx, c, who, who.name, true, now)
     }
-    if (order.status === 'open') {
-      const note = `Order ${order.orderNo} cancelled`
-      await consume(tx, order.items.map((i) => ({ ...toSold(i), qty: i.stockQty })), 'sale_return', { ...info, note })
-      // The kitchen made it but nobody pays: the ingredients are gone all the same.
-      if (!c.restock) await consume(tx, order.items.map((i) => ({ ...toSold(i), qty: i.sentQty })), 'wastage', { ...info, note })
-    }
-    await tx.order.update({
-      where: { id: order.id },
-      data: { status: 'cancelled', cancelledAt: new Date(now), cancelReason: c.reason, cancelledBy: approvedBy, version: { increment: 1 } },
-    })
-    // Tickets that never reached a printer must not come out now; the others get a cancel ticket.
-    const jobs = await tx.printJob.findMany({ where: { orderId: order.id, kind: 'kot' } })
-    await tx.printJob.updateMany({ where: { orderId: order.id, kind: { in: ['kot', 'receipt'] }, status: { in: ['queued', 'failed'] } }, data: { status: 'cancelled' } })
-    const told = new Set(
-      (await tx.printJob.findMany({ where: { id: { in: jobs.map((j) => j.id) }, status: { in: ['printing', 'printed', 'uncertain'] } } })).map((j) => j.printerId),
-    )
-    const route = await router(tx, await getMenu(tx, true))
-    const lines = order.items.filter((i) => i.sentQty).flatMap((i) => kotLines(i, -i.sentQty, route)).filter((l) => told.has(l.printerId))
-    if (lines.length) await sendKot(tx, { ...order, note: c.reason }, lines, 'cancel')
-    if (order.status === 'confirmed' && s.cancelSlip.autoPrint) {
-      const printer = await receiptPrinter(tx)
-      if (printer) await enqueue(tx, { kind: 'cancel', printerId: printer.id, orderId: order.id, dedupeKey: `cancel:${order.id}` })
-    }
-    await audit(tx, who, order.invoiceNo ? 'bill.cancel' : 'order.cancel', `Order ${order.orderNo} (${rupees(order.total)}) cancelled: ${c.reason}`, {
-      orderId: order.id, detail: { approvedBy, stockReturned: c.restock },
-    })
+    await tx.order.update({ where: { id: o.id }, data: { deletedAt: new Date(now), deletedBy: who.name, version: { increment: 1 } } })
+    await tx.invoiceLink.updateMany({ where: { orderId: o.id, revokedAt: null }, data: { revokedAt: new Date(now) } })
+    await audit(tx, who, 'bill.delete', `${o.invoiceNo ? `Bill ${o.invoiceNo}` : `Order ${o.orderNo}`} (${rupees(o.total)}) deleted: ${c.reason}`, { orderId: o.id })
   })
-  return getOrder(db, c.orderId)
 }
 
 const toSold = (i: Item): Sold => ({ parts: i.parts as Part[], mods: i.mods as Mod[], config: i.config as CartLine, qty: i.qty })
@@ -604,7 +630,7 @@ export async function getOrder(db: Tx, orderId: number): Promise<OrderDTO> {
     createdAt: o.createdAt.toISOString(),
     createdWhen: formatWhen(o.createdAt),
     confirmedWhen: when(o.confirmedAt),
-    cancelledWhen: when(o.cancelledAt),
+    cancelledWhen: when(o.cancelledAt), deletedWhen: when(o.deletedAt), deletedBy: o.deletedBy,
     shiftOpen: !!o.shift && !o.shift.closedAt,
     items: o.items.map((i) => ({
       ...pick(i, ['id', 'productId', 'name', 'size', 'note', 'qty', 'sentQty', 'unitPrice', 'freeValue', 'lineTotal', 'gstBps', 'hsn', 'netTotal', 'refundedQty']),
@@ -626,7 +652,7 @@ export const listSchema = z.object({
   q: text(40).optional(),
   from: z.string().regex(/^\d{4}-\d\d-\d\d$/).optional(),
   to: z.string().regex(/^\d{4}-\d\d-\d\d$/).optional(),
-  status: z.enum(['held', 'open', 'confirmed', 'cancelled', 'unpaid', 'refunded']).optional(),
+  status: z.enum(['held', 'open', 'confirmed', 'cancelled', 'unpaid', 'refunded', 'deleted']).optional(),
   type: z.enum(['dine_in', 'takeaway', 'pickup', 'delivery']).optional(),
   customerId: id.optional(),
   before: id.optional(),
@@ -638,11 +664,12 @@ export async function listOrders(db: DB, input: unknown, limit = 50) {
   const contains = { contains: f.q?.replace(/[\\%_]/g, '\\$&'), mode: 'insensitive' as const }
   const rows = await db.order.findMany({
     where: {
+      deletedAt: f.status === 'deleted' ? { not: null } : null,
       ...(f.q && {
         OR: [{ orderNo: contains }, { invoiceNo: contains }, { mobile: contains }, { customerName: contains }, { tableName: contains }, ...(seq !== null ? [{ orderSeq: seq }] : [])],
       }),
       businessDate: { gte: f.from, lte: f.to },
-      ...(f.status === 'unpaid' ? { status: { in: ['held', 'open'] } } : f.status === 'refunded' ? { refunded: { gt: 0 } } : { status: f.status }),
+      ...(f.status === 'unpaid' ? { status: { in: ['held', 'open'] } } : f.status === 'refunded' ? { refunded: { gt: 0 } } : f.status === 'deleted' ? {} : { status: f.status }),
       type: f.type, customerId: f.customerId, id: f.before ? { lt: f.before } : undefined,
     },
     include: { payments: true, items: { select: { qty: true, name: true } } },
@@ -653,6 +680,7 @@ export async function listOrders(db: DB, input: unknown, limit = 50) {
     more: rows.length > limit,
     orders: rows.slice(0, limit).map((o) => ({
       ...pick(o, ['id', 'orderNo', 'invoiceNo', 'type', 'status', 'kitchenStatus', 'tableName', 'customerName', 'mobile', 'total', 'refunded', 'userName', 'mergedIntoId']),
+      deleted: !!o.deletedAt,
       when: formatWhen(o.confirmedAt ?? o.createdAt),
       minutes: Math.floor((Date.now() - o.createdAt.getTime()) / 60000),
       paidBy: [...new Set(o.payments.map((p) => p.method))],

@@ -411,6 +411,8 @@ model Order {
   cancelledAt  DateTime? @db.Timestamptz(3)
   cancelReason String?
   cancelledBy  String?
+  deletedAt    DateTime? @db.Timestamptz(3) // hidden from the lists; always cancelled or fully refunded as well
+  deletedBy    String?
 
   items    OrderItem[]
   payments Payment[]

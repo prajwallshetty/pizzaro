@@ -100,6 +100,12 @@ export async function sessionUser(db: DB = getDb()): Promise<SessionUser | null>
   return { id: s.user.id, name: s.user.name, role: s.user.role, perms: permsOf(s.user.role, settings.permissions) }
 }
 
+/** The signed-in person types their own PIN again, so that nobody else can use a till they left open. */
+export async function confirmOwnPin(db: DB, user: SessionUser, pin: string) {
+  const { pinHash } = await db.user.findUniqueOrThrow({ where: { id: user.id } })
+  await guarded(db, `user:${user.id}`, async () => ((await pinMatches(pinHash, pin)) ? true : null))
+}
+
 /** Who allows this: the user, or the manager whose PIN was typed. */
 export async function approver(db: DB, user: SessionUser, perm: Perm, pin: string | undefined): Promise<Actor | null> {
   if (can(user, perm)) return user

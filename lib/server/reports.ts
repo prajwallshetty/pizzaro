@@ -236,7 +236,7 @@ const MAIN: ReportDef[] = [
     run: async (db, r) => {
       const rows = await db.order.findMany({ where: { status: 'cancelled', mergedIntoId: null, businessDate: { gte: r.from, lte: r.to } }, orderBy: { id: 'asc' } })
       return withTotals([t('order', 'Order'), t('invoice', 'Bill'), t('stage', 'Stage'), t('when', 'Cancelled'), t('reason', 'Reason'), t('user', 'Cashier'), t('by', 'Approved by'), m('total', 'Amount')], rows.map((o) => ({
-        order: `${o.businessDate} #${o.orderNo}`, invoice: o.invoiceNo ?? '', stage: o.invoiceNo ? 'After billing' : 'Before billing', when: formatWhen(o.cancelledAt!), reason: o.cancelReason, user: o.userName, by: o.cancelledBy, total: o.total,
+        order: `${o.businessDate} #${o.orderNo}`, invoice: o.invoiceNo ?? '', stage: `${o.invoiceNo ? 'After billing' : 'Before billing'}${o.deletedAt ? ', deleted' : ''}`, when: formatWhen(o.cancelledAt!), reason: o.cancelReason, user: o.userName, by: o.cancelledBy, total: o.total,
       })))
     },
   },
