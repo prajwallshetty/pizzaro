@@ -1,4 +1,6 @@
 import fs from 'node:fs'
+import { getDb } from './db'
+import { readImage } from './images'
 import path from 'node:path'
 import PDFDocument from 'pdfkit'
 import { BASIS_LABEL, hours } from '../attendance'
@@ -6,7 +8,6 @@ import { inWords, money, pct } from '../pricing'
 import { qrPath } from '../print/qr'
 import type { Settings } from '../settings'
 import { payLabel, TYPE_LABEL, type OrderDTO, type ShopInfo } from '../types'
-import { dataDir } from './db'
 import type { Column, Report } from './reports'
 import type { SlipDetail } from './staffing'
 
@@ -48,16 +49,22 @@ function finish(d: Doc, note: string) {
   d.end()
 }
 
-/** The restaurant's own logo or the PIZZARO one, then its details. Returns where the text below may start. */
-function letterhead(d: Doc, shop: ShopInfo, logo: string | undefined): number {
-  const own = /\/api\/images\/([0-9a-f]{32})$/.exec(logo ?? '')?.[1]
-  const file = own ? path.join(/*turbopackIgnore: true*/ dataDir(), 'images', own) : path.join(/*turbopackIgnore: true*/ process.cwd(), 'public/brand/logo.png')
-  let y = M
+/** The restaurant's own logo, or the PIZZARO one when it has none. */
+async function logoBytes(url: string | undefined): Promise<Buffer | null> {
+  const own = /\/api\/images\/([0-9a-f]{32})$/.exec(url ?? '')?.[1]
+  if (!own) return fs.readFileSync(path.join(/*turbopackIgnore: true*/ process.cwd(), 'public/brand/logo.png'))
   try {
-    const bytes = fs.readFileSync(file)
-    // Only JPEG and PNG can go into a PDF; older uploads were WebP.
-    if (bytes[0] === 0xff || bytes[0] === 0x89) (d.image(bytes, M, y, { fit: [150, 62] }), (y += 70))
-  } catch {}
+    return await readImage(getDb(), own)
+  } catch {
+    return null
+  }
+}
+
+/** The logo, then the restaurant's details. Returns where the text below may start. */
+function letterhead(d: Doc, shop: ShopInfo, logo: Buffer | null): number {
+  let y = M
+  // Only JPEG and PNG can go into a PDF; older uploads were WebP.
+  if (logo && (logo[0] === 0xff || logo[0] === 0x89)) (d.image(logo, M, y, { fit: [150, 62] }), (y += 70))
   y = say(d, shop.name, M, y, { b: true, size: 13, width: 260 }) + 2
   for (const t of [shop.address, shop.phone && `Phone ${shop.phone}`, shop.gstin && `GSTIN ${shop.gstin}`, shop.fssai && `FSSAI ${shop.fssai}`]) if (t) y = say(d, t, M, y, { size: 8.5, color: SOFT, width: 260 }) + 1
   return y
@@ -91,7 +98,7 @@ export async function invoicePdf(o: OrderDTO, s: Settings, open = false, feedbac
   const taxed = o.taxGroups.length > 0
   const W = width(d)
   const right = { width: 220, align: 'right' as const }
-  const left = letterhead(d, shop, shop.logo || s.shop.logo)
+  const left = letterhead(d, shop, await logoBytes(shop.logo || s.shop.logo))
   let y = say(d, shop.gstin && taxed ? 'Tax invoice' : 'Bill', M + W - 220, M, { ...right, b: true, size: 17 }) + 4
   y = say(d, o.invoiceNo ?? '', M + W - 220, y, { ...right, b: true, size: 10 }) + 2
   y = say(d, o.confirmedWhen ?? '', M + W - 220, y, right) + 2
@@ -215,7 +222,7 @@ export async function payslipPdf(p: Slip, logo: string): Promise<Buffer> {
   const x = p.detail
   const W = width(d)
   const right = { width: 220, align: 'right' as const }
-  const left = letterhead(d, x.shop, x.shop.logo || logo)
+  const left = letterhead(d, x.shop, await logoBytes(x.shop.logo || logo))
   let y = say(d, 'Payslip', M + W - 220, M, { ...right, b: true, size: 17 }) + 4
   y = say(d, new Date(`${p.month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }), M + W - 220, y, { ...right, b: true, size: 11 }) + 2
   y = say(d, p.number, M + W - 220, y, right) + 2

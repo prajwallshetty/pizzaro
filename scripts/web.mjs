@@ -18,7 +18,9 @@ const upgradeNext = app.getUpgradeHandler()
 
 const server = http.createServer((req, res) => {
   // For the login history. Set here, so a browser cannot make it up.
-  req.headers['x-pos-address'] = (req.socket.remoteAddress ?? '').replace(/^::ffff:/, '')
+  // Online, the host's proxy adds the caller's address as the last entry.
+  const from = (process.env.POS_ONLINE === '1' && req.headers['x-forwarded-for']?.split(',').at(-1).trim()) || req.socket.remoteAddress
+  req.headers['x-pos-address'] = (from ?? '').replace(/^::ffff:/, '')
   void handle(req, res)
 })
 

@@ -15,6 +15,13 @@ if (!dev && !existsSync('.next/BUILD_ID')) {
   process.exit(1)
 }
 
+// Online: this server and a cloud database. Printing is done by "npm run print-agent" in the shop.
+const online = process.env.POS_ONLINE === '1'
+if (online && (!process.env.DATABASE_URL || (process.env.POS_ACCESS_KEY ?? '').length < 16)) {
+  console.error('POS_ONLINE needs DATABASE_URL and a POS_ACCESS_KEY of at least 16 characters.')
+  process.exit(1)
+}
+
 let database = null
 if (!process.env.DATABASE_URL) {
   database = await startPostgres()
@@ -24,7 +31,7 @@ migrate(process.env.DATABASE_URL)
 
 const port = (process.env.PORT ||= '3000')
 // Only this computer by default. HOST=0.0.0.0 opens it to the shop network.
-process.env.HOST ||= '127.0.0.1'
+process.env.HOST ||= online ? '0.0.0.0' : '127.0.0.1'
 const services = [
   { name: 'web', args: ['scripts/web.mjs'] },
   // The cloud copy only shows data, so it has nothing to print.

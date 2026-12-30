@@ -1,6 +1,5 @@
 import type { Metadata } from 'next'
 import { FeedbackForm } from '@/components/feedback-form'
-import { isCloudView } from '@/lib/server/auth'
 import { getDb, getSettings } from '@/lib/server/db'
 import { findVisit } from '@/lib/server/feedback'
 
@@ -15,8 +14,7 @@ export default async function Page({ params }: { params: Promise<{ token: string
   return (
     <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center px-4 py-8">
       <div className="rounded-card bg-background p-6 sm:p-8">
-        {/* Uploaded logos are kept at the shop, so the cloud copy does not have them. */}
-        <img src={(!isCloudView() && shop.logo) || '/brand/logo.png'} alt="" className="mx-auto h-20 max-w-52 object-contain" />
+        <img src={shop.logo || '/brand/logo.png'} alt="" className="mx-auto h-20 max-w-52 object-contain" />
         {state === 'open' ? <FeedbackForm token={token} shop={shop.name} /> : (
           <div className="pt-6 text-center">
             <h1 className="text-2xl font-extrabold">{{ done: 'Thank you!', closed: 'This code has expired', unknown: 'We could not find this bill' }[state]}</h1>

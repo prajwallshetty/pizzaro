@@ -119,6 +119,12 @@ model AuditLog {
   @@index([orderId])
 }
 
+/// An uploaded photo or logo.
+model Image {
+  id   String @id
+  data Bytes
+}
+
 model Setting {
   id    String @id
   value Json

@@ -7,7 +7,8 @@ import { can, home, permsOf } from '../../perms'
 import { DEFAULT_SETTINGS, printerSchema, settingsSchema } from '../../settings'
 import { formatWhen } from '../../time'
 import { ROLES, type Role } from '../../types'
-import { hashPin, login, logout, pinMatches, startSession } from '../auth'
+import { addDevice, hashPin, login, logout, pinMatches, startSession } from '../auth'
+import { trusted } from '../device'
 import { backupNow, listBackups } from '../backup'
 import { audit, getSettings, inTx, isUniqueError, type Tx } from '../db'
 import { enqueue } from '../jobs'
@@ -44,9 +45,11 @@ export const admin = {
     const u = await db.user.findFirst({ where: { name: { equals: input.name.trim(), mode: 'insensitive' }, active: true } })
     return { home: home(await login(db, u?.id ?? 0, input.pin, input.key)) }
   }),
+  'auth.device': query('public', z.object({ key: z.string().max(200) }), async ({ input }) => addDevice(input.key)),
   'auth.logout': query('public', none, async ({ db }) => logout(db)),
   'setup.run': command('public', z.object({ shopName: text(60).min(1, 'Enter the shop name'), address: text(200), phone: text(40), gstin: settingsSchema.shape.shop.shape.gstin, name: text(40).min(1, 'Enter your name'), pin }), async ({ db, input: x }) =>
     inTx(db, async (tx) => {
+      if (!(await trusted())) throw new AppError(403, 'NEW_DEVICE', 'Add this device with the access key first.')
       // Only ever works on an empty system, even if two people press the button at once.
       await tx.$executeRaw`LOCK TABLE "User" IN EXCLUSIVE MODE`
       if (await tx.user.count()) throw new AppError(409, 'DONE', 'This shop is already set up. Sign in instead.')

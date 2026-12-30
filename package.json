@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "fake-printer": "tsx scripts/fake-printer.ts",
+    "print-agent": "tsx service/index.ts --agent",
     "reset-pin": "tsx scripts/reset-pin.ts",
     "postinstall": "prisma generate",
     "restore": "tsx scripts/restore.ts"

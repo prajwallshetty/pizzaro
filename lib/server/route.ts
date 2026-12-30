@@ -3,6 +3,7 @@ import { AppError } from '../errors'
 import { can, type Perm } from '../perms'
 import { isCloudView, sessionUser, type SessionUser } from './auth'
 import { getDb, type DB } from './db'
+import { isOnline } from './device'
 import { logError } from './log'
 
 const fail = (status: number, code: string, message: string, data?: unknown) => Response.json({ error: { code, message, data } }, { status })
@@ -28,7 +29,7 @@ export function route(handler: (a: { req: Request; db: DB; params: Record<string
     try {
       if (req.method !== 'GET' && !open) {
         const origin = req.headers.get('origin')
-        const host = (isCloudView() && req.headers.get('x-forwarded-host')) || req.headers.get('host')
+        const host = ((isCloudView() || isOnline()) && req.headers.get('x-forwarded-host')) || req.headers.get('host')
         if (origin && new URL(origin).host !== host) return fail(403, 'BAD_ORIGIN', 'Request from another site was blocked.')
       }
       const out = await handler({ req, db: getDb(), params: await ctx.params })

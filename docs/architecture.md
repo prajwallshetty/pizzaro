@@ -68,6 +68,7 @@ A failure before any byte is sent is safe to retry. After that, nobody can know 
 
 ## Decisions
 
+- **Or all online** (`POS_ONLINE=1`): the same code on a server with a cloud database. Only the print agent stays in the shop, and takes jobs from the database. A new device needs the access key once, because a PIN alone is too short for the open internet.
 - **PostgreSQL in the box** (`embedded-postgres`): the shop installs one thing, and the same schema works in the cloud.
 - **Cancel or refund**: cancelling is possible while the bill's shift is open, because the drawer has not been counted yet. Later corrections are refunds, dated on the day they happen, so closed days never change.
 - **Food already made**: cancelling or refunding asks. If it was made, its ingredients stay used.

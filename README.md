@@ -160,6 +160,23 @@ The shop computer can send every change to a PostgreSQL database in the cloud. B
 
 The copy includes customers' names and mobile numbers, and salaries, so choose the provider with that in mind.
 
+## Run it online
+
+The whole program on a web server, with the data in a cloud PostgreSQL. Phones, tablets and computers use it in a browser from anywhere. **It needs internet: without it there is no billing.**
+
+1. **Database.** Create a PostgreSQL 15+ database with any provider. Use the *direct* connection address, not a transaction pooler (live updates need it), with `?sslmode=require`. Turn on the provider's backups.
+2. **Server.** Deploy this repository to any host that runs a `Dockerfile` and gives an https address, with these settings:
+   - `DATABASE_URL`: the database address
+   - `POS_ONLINE=1`
+   - `POS_ACCESS_KEY`: a long random text (16 characters or more). Each new device asks for it once; if you change it, every device has to enter it again at its next sign-in.
+   - `POS_TIMEZONE`: for example `Asia/Kolkata`
+
+   Run **one** copy of the server.
+3. **Open the address**, enter the access key and set up the restaurant. Under Settings, *Feedback*, enter the same address so bills get the QR code.
+4. **Printing.** A server on the internet cannot reach your printers, so one computer in the shop runs the print program. Install Node 22, copy this folder, run `npm ci`, put `DATABASE_URL=...` and `POS_TIMEZONE=...` in a file named `.env`, then `npm run print-agent`. Keep it running, and update it whenever you update the server.
+
+**Moving an existing shop online**: start it once after updating (this brings old pictures into the database), then restore its latest backup into the empty cloud database: `DATABASE_URL=... npm run restore -- data/backups/<file>`. Do this before opening the online address.
+
 ## Docker
 
 For a shop server, or for the cloud viewer. `compose.yaml` starts PostgreSQL and the program: set `POS_DB_PASSWORD`, then `docker compose up -d`. Printers must be network printers, since a container cannot see USB ones. Behind a proxy, let WebSockets through on `/live`; without them screens still refresh every few seconds.

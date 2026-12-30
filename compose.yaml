@@ -21,6 +21,8 @@ services:
       CLOUD_DATABASE_URL: ${CLOUD_DATABASE_URL:-}
       POS_CLOUD_VIEW: ${POS_CLOUD_VIEW:-}
       POS_CLOUD_KEY: ${POS_CLOUD_KEY:-}
+      POS_ONLINE: ${POS_ONLINE:-}
+      POS_ACCESS_KEY: ${POS_ACCESS_KEY:-}
     # Only this computer. Use "3000:3000" to open it to the shop network.
     ports: ["127.0.0.1:3000:3000"]
     # Pictures, logs and the hourly backups.

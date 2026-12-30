@@ -46,7 +46,7 @@ export function PrintAlerts() {
   if (!report.serviceUp)
     return (
       <Bar tone="bad">
-        <p className="flex-1"><b>The print service is not running.</b> Bills are saved, but nothing prints. Restart PIZZARO POS on the shop computer.</p>
+        <p className="flex-1"><b>The print service is not running.</b> Bills are saved, but nothing prints. Start the program on the shop computer again (online shops: the print agent).</p>
       </Bar>
     )
   return (

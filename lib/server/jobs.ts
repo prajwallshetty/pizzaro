@@ -66,13 +66,16 @@ export async function enqueueKot(tx: Tx, kot: { id: number; orderId: number }, l
 }
 
 export type ClaimedJob = Prisma.PrintJobModel
+const dbNow = async (db: DB) => (await db.$queryRaw<[{ now: Date }]>`SELECT now() AS now`)[0].now
 
 /**
  * Take the next due job for a printer (null: jobs that have no printer). The
  * change is atomic, so a job is only ever taken once. Tickets of one order stay
  * in order: a change is not printed before the ticket it changes.
  */
-export async function claimNext(db: DB, printerId: number | null, now = new Date()): Promise<ClaimedJob | null> {
+export async function claimNext(db: DB, printerId: number | null, at?: Date): Promise<ClaimedJob | null> {
+  // The database's clock by default: the computer that prints may not agree with the server's.
+  const now = at ?? (await dbNow(db))
   const rows = await db.$queryRaw<ClaimedJob[]>`
     UPDATE "PrintJob" SET status = 'printing', attempts = attempts + 1, "claimedAt" = ${now}
     WHERE id = (
@@ -101,7 +104,8 @@ export async function markFailed(db: DB, job: ClaimedJob, error: string, uncerta
 }
 
 /** Deal with jobs left behind by a crash or a long outage. */
-export async function sweep(db: DB, now = Date.now()) {
+export async function sweep(db: DB, at?: number) {
+  const now = at ?? (await dbNow(db)).getTime()
   await db.printJob.updateMany({
     where: { status: 'printing', claimedAt: { lt: new Date(now - STALE_CLAIM_MS) } },
     data: { status: 'uncertain', acknowledged: false, error: 'The print service stopped while this was printing' },
@@ -176,14 +180,15 @@ export const jobsForOrder = async (db: Tx, orderId: number) =>
   (await db.printJob.findMany({ where: { orderId }, include, orderBy: { id: 'asc' } })).map(toDTO)
 
 export const heartbeat = (db: DB, key = 'print_heartbeat') =>
-  db.$executeRaw`INSERT INTO "Setting" VALUES (${key}, to_jsonb(${Date.now()}::bigint)) ON CONFLICT (id) DO UPDATE SET value = excluded.value`
+  db.$executeRaw`INSERT INTO "Setting" VALUES (${key}, to_jsonb((extract(epoch FROM now()) * 1000)::bigint)) ON CONFLICT (id) DO UPDATE SET value = excluded.value`
 
 export type PrintReport = { serviceUp: boolean; kitchenReady: boolean; attention: JobDTO[]; jobs: JobDTO[] }
 
 /** Everything the till needs to warn about printing, plus the jobs of one order. */
 export async function printStatus(db: DB, orderId: number | null): Promise<PrintReport> {
   const late = new Date(Date.now() - 8000)
-  const [beat, kitchen, attention, jobs] = await Promise.all([
+  const [now, beat, kitchen, attention, jobs] = await Promise.all([
+    dbNow(db),
     db.setting.findUnique({ where: { id: 'print_heartbeat' } }),
     db.printer.count({ where: { use: 'kitchen', active: true } }),
     db.printJob.findMany({
@@ -198,5 +203,5 @@ export async function printStatus(db: DB, orderId: number | null): Promise<Print
     }),
     orderId ? jobsForOrder(db, orderId) : [],
   ])
-  return { serviceUp: !!beat && Date.now() - Number(beat.value) < 10_000, kitchenReady: kitchen > 0, attention: attention.map(toDTO), jobs }
+  return { serviceUp: !!beat && now.getTime() - Number(beat.value) < 10_000, kitchenReady: kitchen > 0, attention: attention.map(toDTO), jobs }
 }
