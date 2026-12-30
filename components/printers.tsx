@@ -114,7 +114,7 @@ function AddComputer({ onClose }: { onClose: () => void }) {
             <ol className="list-decimal space-y-2 pl-5">
               <li>On the Windows computer next to the printers, install Node.js 22 or newer from nodejs.org.</li>
               <li>Open PowerShell and run these two lines:
-                <pre className="mt-1 rounded-xl bg-muted p-3 text-xs break-all whitespace-pre-wrap select-all">{`iwr ${origin}/agent/install.ps1 -OutFile $env:TEMP\\pizzaro.ps1\npowershell -ExecutionPolicy Bypass -File $env:TEMP\\pizzaro.ps1 -Server ${origin} -Code ${code.code}`}</pre>
+                <pre className="mt-1 rounded-xl bg-muted p-3 text-xs break-all whitespace-pre-wrap select-all">{`iwr -UseBasicParsing ${origin}/agent/install.ps1 -OutFile $env:TEMP\\pizzaro.ps1\npowershell -ExecutionPolicy Bypass -File $env:TEMP\\pizzaro.ps1 -Server ${origin} -Code ${code.code}`}</pre>
               </li>
               <li>This computer then shows as <b>Online</b> here. Add your printers next.</li>
             </ol>

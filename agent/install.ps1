@@ -2,6 +2,7 @@
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Server https://your-pos.vercel.app -Code ABCDE-FGHJK
 param([Parameter(Mandatory)][string]$Server, [string]$Code)
 $ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $Server = $Server.TrimEnd('/')
 if ($Server -notmatch '^https://') { throw 'The address must start with https://' }
 $node = (Get-Command node -ErrorAction SilentlyContinue).Source

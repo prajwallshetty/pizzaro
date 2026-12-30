@@ -1,5 +1,6 @@
 'use client'
 import { AlertTriangle, Check, Printer } from 'lucide-react'
+import Link from 'next/link'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { call } from '@/lib/client'
 import { can } from '@/lib/perms'
@@ -47,7 +48,7 @@ export function PrintAlerts() {
   if (!report.serviceUp)
     return (
       <Bar tone="bad">
-        <p className="flex-1"><b>The print service is not running.</b> Bills are saved, but nothing prints. Start the program on the shop computer again (online shops: the print agent).</p>
+        <p className="flex-1"><b>No computer is connected to print.</b> Bills are saved. To print now, use <b>Print bill (browser)</b> or <b>Print KOT (browser)</b>. For automatic printing, start the program on the shop computer (online shops: set up the print agent under <Link href="/printers" className="font-bold underline">Printers</Link>).</p>
       </Bar>
     )
   return (
