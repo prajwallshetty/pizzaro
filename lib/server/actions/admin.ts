@@ -9,7 +9,7 @@ import { ROLES, type Role } from '../../types'
 import { hashPin, login, logout, pinMatches } from '../auth'
 import { addDevice as addAgent, askScan, exchange, foundByAgents, overview, revokeDevice } from '../agents'
 import { isOnline } from '../device'
-import { enableStation, needStation, signingKey, signRequest } from '../qz'
+import { enableStation, needStation, certificateInfo, signRequest } from '../qz'
 import { backupNow, listBackups } from '../backup'
 import { audit, getSettings, inTx, isUniqueError, saveSettings, type Tx } from '../db'
 import { enqueue } from '../jobs'
@@ -156,7 +156,7 @@ export const admin = {
     await audit(db, user, 'device.add', `QZ Tray on ${input.name} set up`)
     return d
   }),
-  'qz.certificate': query('any', none, async ({ db }) => ({ certificate: (await signingKey(db)).certificate })),
+  'qz.certificate': query('any', none, async ({ db }) => certificateInfo(db)),
   // Whoever works at that till: printing must not depend on an admin being signed in.
   'qz.sync': command('any', z.unknown(), async ({ db, input }) => exchange(db, await needStation(db), input)),
   'qz.sign': command('any', z.object({ request: z.string().max(2000) }), async ({ db, input }) => ({ signature: await signRequest(db, (await needStation(db)).id, input.request) })),

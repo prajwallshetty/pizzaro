@@ -1,5 +1,4 @@
-import { createHash, createSign, generateKeyPairSync, randomBytes } from 'node:crypto'
-import forge from 'node-forge'
+import { createHash, createSign } from 'node:crypto'
 import { cookies } from 'next/headers'
 import qz from 'qz-tray'
 import type { AgentJob, QzRequest } from '../agent-protocol'
@@ -7,6 +6,7 @@ import { AppError } from '../errors'
 import { outlet, secret, sha } from './agents'
 import type { DB } from './db'
 import { isOnline } from './device'
+import { envKey, expiry, type Key } from './qz-key'
 
 /*
  * QZ Tray only obeys silently when a request is signed by a certificate it trusts.
@@ -15,33 +15,26 @@ import { isOnline } from './device'
  * asks for.
  */
 
-const YEARS = 10
-type Key = { privateKey: string; certificate: string }
-
-/** The shop's own certificate, or one bought from QZ and given in the environment. */
+/**
+ * The key is in the server's environment and nowhere else. Shops set up before that have
+ * one in the database: it works until there is one in the environment, and is then removed.
+ */
 export async function signingKey(db: DB): Promise<Key> {
-  const pem = (v: string) => v.replaceAll('\\n', '\n').trim()
-  if (process.env.QZ_PRIVATE_KEY && process.env.QZ_CERTIFICATE) return { privateKey: pem(process.env.QZ_PRIVATE_KEY), certificate: pem(process.env.QZ_CERTIFICATE) }
-  const have = await db.signingKey.findUnique({ where: { id: 1 } })
-  if (have) return have
-  // Whoever is first wins; everyone uses the one that was saved.
-  await db.signingKey.createMany({ data: { id: 1, ...newKey() }, skipDuplicates: true })
-  return db.signingKey.findUniqueOrThrow({ where: { id: 1 } })
+  const key = envKey()
+  const old = await db.signingKey.findUnique({ where: { id: 1 } })
+  if (key) {
+    if (old) await db.signingKey.deleteMany()
+    return key
+  }
+  if (old) return old
+  throw new AppError(503, 'QZ_KEY', 'Print signing is not set up: QZ_PRIVATE_KEY and QZ_CERTIFICATE are missing on the server.')
 }
 
-function newKey(): Key {
-  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } })
-  const cert = forge.pki.createCertificate()
-  cert.publicKey = forge.pki.publicKeyFromPem(publicKey)
-  cert.serialNumber = `01${randomBytes(15).toString('hex')}`
-  cert.validity.notBefore = new Date(Date.now() - 86_400_000)
-  cert.validity.notAfter = new Date(Date.now() + YEARS * 365 * 86_400_000)
-  const name = [{ name: 'commonName', value: 'PIZZARO POS' }, { name: 'organizationName', value: 'PIZZARO POS' }]
-  cert.setSubject(name)
-  cert.setIssuer(name)
-  cert.setExtensions([{ name: 'basicConstraints', cA: true, critical: true }, { name: 'subjectKeyIdentifier' }])
-  cert.sign(forge.pki.privateKeyFromPem(privateKey), forge.md.sha256.create())
-  return { privateKey, certificate: forge.pki.certificateToPem(cert).replaceAll('\r', '') }
+/** What a browser may know. Never the private key. */
+export async function certificateInfo(db: DB) {
+  const { certificate } = await signingKey(db)
+  const until = expiry(certificate)
+  return { certificate, until: until.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }), daysLeft: Math.floor((until.getTime() - Date.now()) / 86_400_000), inDatabase: !envKey() }
 }
 
 const sign = (key: Key, request: string) => createSign('RSA-SHA512').update(createHash('sha256').update(request).digest('hex')).sign(key.privateKey, 'base64')
@@ -78,9 +71,9 @@ export async function signRequest(db: DB, deviceId: number, request: string): Pr
 
 const COOKIE = 'pos_printer'
 export async function enableStation(db: DB, name: string) {
+  await signingKey(db) // says what is missing before anything is set up
   const own = secret()
   const d = await db.printDevice.create({ data: { name, kind: 'qz', ready: false, restaurantId: await outlet(db), secretHash: sha(own) } })
-  await signingKey(db)
   ;(await cookies()).set(COOKIE, own, { httpOnly: true, sameSite: 'strict', path: '/', maxAge: 400 * 86_400, secure: isOnline() })
   return { id: d.id }
 }

@@ -15,6 +15,7 @@
     "test": "vitest run",
     "fake-printer": "tsx scripts/fake-printer.ts",
     "print-agent": "tsx agent/main.ts",
+    "qz:certificate": "tsx scripts/qz-certificate.ts",
     "reset-pin": "tsx scripts/reset-pin.ts",
     "postinstall": "prisma generate",
     "restore": "tsx scripts/restore.ts"

@@ -12,7 +12,7 @@ import type { Proof } from './queue'
  */
 
 type Qz = typeof qzTray
-export type QzState = { state: 'off' | 'connecting' | 'asking' | 'connected'; version: string; error: string }
+export type QzState = { state: 'off' | 'connecting' | 'asking' | 'connected'; version: string; error: string; /** It asked a person, so it does not trust this POS here. */ untrusted: boolean }
 type Times = { answer: number; quiet: number; finish: number }
 
 export class QzError extends Error {
@@ -34,10 +34,15 @@ const PRINTER_TROUBLE: Record<string, string> = {
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 export class QzPrinters {
-  state: QzState = { state: 'off', version: '', error: '' }
+  state: QzState = { state: 'off', version: '', error: '', untrusted: false }
   private printers = new Map<string, string>()
   private events = new Map<string, Status[]>()
   private heard = 0
+  private installed: string[] = []
+  private told = 0
+  private slow = 0
+  /** Why the server gave no certificate or signature. */
+  private unsigned = ''
   private signatures = new Map<string, string>()
   private asking: ReturnType<typeof setTimeout> | undefined
   private connecting: Promise<boolean> | null = null
@@ -49,16 +54,17 @@ export class QzPrinters {
     private d: { certificate: () => Promise<string>; sign: (request: string) => Promise<string>; secure: boolean; changed?: () => void; times?: Times },
   ) {
     qz.security.setCertificatePromise((ok, no) => {
-      // Only asked for once QZ Tray is there. If it then stays silent, it is showing its own question to someone.
-      this.asking = setTimeout(() => this.set({ state: 'asking', error: '' }), 2500)
-      d.certificate().then(ok, no)
+      d.certificate().then((c) => (this.watch(), ok(c)), (e) => ((this.unsigned = e.message), no(e)))
     }, { rejectOnFailure: true })
     qz.security.setSignatureAlgorithm('SHA512')
     // The whole request is passed on instead of its hash, so the server can see what it signs.
     qz.api.setSha256Type((data) => data)
     qz.security.setSignaturePromise((request) => (ok, no) => {
       const x = JSON.parse(request)
-      if (x.call !== 'print') return void d.sign(request).then(ok, no)
+      if (x.call !== 'print') {
+        clearTimeout(this.asking) // a slow server is not a question on the screen
+        return void d.sign(request).then((s) => (this.watch(), ok(s)), (e) => ((this.unsigned = e.message), no(e)))
+      }
       // Tickets were signed by the server when it made them.
       const ready = this.signatures.get(x.params.options.jobName)
       if (ready) ok(ready)
@@ -66,6 +72,27 @@ export class QzPrinters {
     })
     qz.websocket.setClosedCallbacks(() => this.set({ state: 'off', error: 'QZ Tray was closed.' }))
     qz.printers.setPrinterCallbacks((e) => this.event(e))
+  }
+
+  /** While connecting: QZ Tray has everything it needs, so if it stays silent it is showing its own question to someone. */
+  private watch() {
+    clearTimeout(this.asking)
+    this.told = Date.now()
+    if (this.connecting) this.asking = setTimeout(() => this.set({ state: 'asking', error: '' }), 2500)
+  }
+  /**
+   * QZ Tray does not say that it asked a person, but answers from people are slow. A
+   * trusted POS is asked about once at most, so two slow answers mean it is not trusted.
+   */
+  private async answer<T>(p: Promise<T>): Promise<T> {
+    const x = await p
+    if (Date.now() - this.told > 800 && ++this.slow === 2) this.set({ untrusted: true })
+    return x
+  }
+  /** Each question to a QZ Tray that does not trust this POS opens a window, so then the last answer has to do. */
+  private async find(fresh = false) {
+    if (!this.connected || !this.state.untrusted || fresh) this.installed = await this.qz.printers.find()
+    return this.installed
   }
 
   private times = (): Times => this.d.times ?? { answer: 20_000, quiet: 3000, finish: 12_000 }
@@ -83,13 +110,16 @@ export class QzPrinters {
     return (this.connecting ??= this.open().finally(() => (this.connecting = null)))
   }
   private async open(): Promise<boolean> {
-    if (this.state.state === 'off') this.set({ state: 'connecting' })
+    this.unsigned = ''
+    this.slow = 0
+    this.set({ state: 'connecting', untrusted: false })
     try {
       if (!this.qz.websocket.isActive()) {
         const tries = this.d.secure ? [true, false] : [false]
         for (const usingSecure of tries) {
           try {
-            await this.qz.websocket.connect({ usingSecure, host: ['localhost'], keepAlive: 30 })
+            this.told = Infinity // looking for QZ Tray may take a while
+            await this.answer(this.qz.websocket.connect({ usingSecure, host: ['localhost'], keepAlive: 30 }))
             break
           } catch (e) {
             if (usingSecure === tries.at(-1)) throw e
@@ -103,16 +133,16 @@ export class QzPrinters {
         this.set({ state: 'off', version, error: `QZ Tray ${version} is too old. Install version 2.2 or newer.` })
         return false
       }
-      await this.qz.printers.find()
+      await this.answer(this.find())
       this.printers.clear()
-      await this.qz.printers.startListening(null)
-      await this.qz.printers.getStatus()
+      await this.answer(this.qz.printers.startListening(null))
+      await this.answer(this.qz.printers.getStatus())
       this.refused = false
       this.set({ state: 'connected', version, error: '' })
       return true
     } catch (e) {
       this.refused = /denied|block/i.test((e as Error)?.message ?? '')
-      this.set({ state: 'off', error: this.refused ? 'QZ Tray or the browser refused the connection.' : 'QZ Tray is not running on this computer, or the browser may not reach it.' })
+      this.set({ state: 'off', error: this.unsigned ? `No signature from the server: ${this.unsigned}` : this.refused ? 'QZ Tray or the browser refused the connection.' : 'QZ Tray is not running on this computer, or the browser may not reach it.' })
       return false
     } finally {
       clearTimeout(this.asking)
@@ -124,7 +154,7 @@ export class QzPrinters {
    * telling the others what becomes of their tickets. So ask again before printing.
    */
   private async listen() {
-    if (Date.now() - this.heard < 1000) return
+    if (Date.now() - this.heard < 1000 || this.state.untrusted) return
     this.heard = Date.now()
     await Promise.race([this.qz.printers.startListening(null).catch(() => {}), wait(3000)])
   }
@@ -150,7 +180,7 @@ export class QzPrinters {
     if (!this.connected) throw new QzError('QZ Tray is not running on this computer')
     const name = typeof q.printer === 'string' ? q.printer : `${q.printer.host}:${q.printer.port}`
     if (typeof q.printer === 'string') {
-      if (!(await qz.printers.find()).includes(q.printer)) throw new QzError(`"${q.printer}" is not installed on this computer`)
+      if (!(await this.find()).includes(q.printer)) throw new QzError(`"${q.printer}" is not installed on this computer`)
       if (this.trouble(q.printer)) throw new QzError(`${q.printer} is ${this.trouble(q.printer)}`)
     }
     const { answer, quiet, finish } = this.times()
@@ -199,16 +229,16 @@ export class QzPrinters {
     }
   }
 
-  async discover(): Promise<Found> {
+  async discover(fresh = false): Promise<Found> {
     if (!this.connected) throw new Error('QZ Tray is not running')
-    return { system: (await this.qz.printers.find()).slice(0, 100), usb: [], network: [] }
+    return { system: (await this.find(fresh)).slice(0, 100), usb: [], network: [] }
   }
 
   /** Never "ready to print": Windows does not know that about most receipt printers. */
   async probe(p: PrinterTarget): Promise<string> {
     if (!this.connected) return 'QZ Tray not running'
     if (p.type === 'network') return 'Not checked'
-    if (!(await this.qz.printers.find()).includes(p.systemName)) return 'Not installed'
+    if (!(await this.find()).includes(p.systemName)) return 'Not installed'
     const t = this.trouble(p.systemName)
     return t ? t[0].toUpperCase() + t.slice(1, 40) : 'Installed'
   }

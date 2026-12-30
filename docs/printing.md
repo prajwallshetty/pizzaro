@@ -26,10 +26,22 @@ Set up, on the Windows computer with the printer (for example an Xprinter XP-V32
 1. Connect the printer by USB and install its driver. Windows may list it under another name, such as *XP-80C*. Bluetooth works if Windows shows it as an installed printer; USB is more reliable.
 2. Install and start QZ Tray 2.2 or newer.
 3. In the POS open **Printer settings**, press **Use QZ Tray here**, then choose the printer for KOTs and for bills. If the browser asks whether the site may reach apps on this device, allow it.
-4. Run the two lines under *Print without QZ Tray asking*, as administrator, and restart QZ Tray. Until then it asks about each ticket.
+4. If QZ Tray asks for permission, run the command under *Stop QZ Tray asking*. It needs administrator rights once and restarts QZ Tray.
 5. Press **Test print**: logo, alignment, bold, QR code and cut.
 
-**Signing.** The POS makes one key and certificate for the shop. The key stays on the server, in the database or in `QZ_PRIVATE_KEY`. The server signs each finished ticket, and the browser can only pass it on: a changed ticket no longer fits its signature. Step 4 puts the public certificate in `C:\Program Files\QZ Tray\override.crt`. A certificate bought from QZ (`QZ_CERTIFICATE`, `QZ_PRIVATE_KEY`) makes step 4 unnecessary.
+### Signing
+
+QZ Tray stops asking only when both are true: the request has a valid signature, and **that computer trusts the certificate**. Without the second, it cannot remember the answer: ticking *Remember this decision* greys out *Allow*.
+
+1. **Once per shop**, on a developer's computer: `npm run qz:certificate`. It makes `qz-signing/`, which Git ignores. Keep a safe copy.
+2. Import `qz-signing/vercel.env` in Vercel under Settings, Environment Variables, for Production, as *Sensitive*. This sets `QZ_PRIVATE_KEY` and `QZ_CERTIFICATE`. Redeploy.
+3. **Once per printing computer**: run the command under *Stop QZ Tray asking* in Printer settings. It saves the public certificate as `C:\Program Files\QZ Tray\override.crt`, QZ Tray's [own way](https://github.com/qzind/tray/wiki/Signing) to trust another certificate, and records the permission. It stays after restarts.
+
+A certificate bought from QZ is trusted everywhere, so step 3 is then one *Allow* with *Remember this decision*.
+
+The private key exists only in the server's environment. The server signs each finished ticket (SHA-512), and the browser can only pass it on: a changed ticket no longer fits its signature. A shop set up earlier has a key in the database. It keeps working until step 2, and is then deleted; step 3 is needed again after that.
+
+**Keep the same certificate.** With a new one, repeat step 3 on every computer. Printer settings warns 60 days before it expires (10 years). After that QZ Tray asks again until steps 1 to 3 are repeated. Missing, unreadable or mismatched keys are named there too.
 
 **What the states mean.** Printing starts only after QZ Tray answered a signed request. When QZ Tray accepts a ticket, that only means Windows queued it. The POS then waits for Windows to report that the ticket left for the printer. If Windows says nothing, the state is *In the Windows queue, result unknown*. If the printer does not finish in 12 seconds, the POS takes the ticket back out of the Windows queue and asks a person to look.
 

@@ -98,11 +98,13 @@ export function Printers({ tickets }: { tickets: Tickets }) {
 function QzCard({ busy, act }: { busy: boolean; act: Act }) {
   const qz = useQz()
   const [name, setName] = useState('Counter computer')
+  const cert = useAction('qz.certificate', {}, 60_000)
   const origin = typeof location === 'undefined' ? '' : location.origin
   if (!qz.station)
     return (
       <Card>
         <CardTitle title="Print from this computer" hint="With QZ Tray, a free program that connects this browser to your printer" />
+        <Signing cert={cert} />
         <ol className="mb-4 list-decimal space-y-1.5 pl-5 text-sm">
           <li>Connect the printer by USB and install its Windows driver. For the Xprinter XP-V320M this is Xprinter&apos;s 80 mm driver.</li>
           <li>Install QZ Tray from <a className="font-semibold underline" href="https://qz.io/download" target="_blank" rel="noreferrer">qz.io/download</a> and start it.</li>
@@ -120,21 +122,34 @@ function QzCard({ busy, act }: { busy: boolean; act: Act }) {
       <CardTitle title="QZ Tray on this computer" hint={qz.station.name}><span role="status"><Badge tone={tone}>{label}</Badge></span></CardTitle>
       <div className="space-y-3 text-sm">
         {qz.state === 'connected' && <p>QZ Tray {qz.version} answers. Tickets print while the POS is open and someone is signed in on this computer.{!qz.here && ' Another open tab does the printing.'}</p>}
-        {qz.state === 'asking' && <p>QZ Tray shows a question on this computer. Press <b>Allow</b>. It asks again, also for tickets, until the step below is done.</p>}
+        <Signing cert={cert} />
+        {qz.state === 'asking' && !qz.untrusted && <p>QZ Tray shows a question on this computer. Tick <b>Remember this decision</b> and press <b>Allow</b>. If ticking it greys out Allow, press Allow without it and run the command below.</p>}
+        {qz.untrusted && <p><b>QZ Tray does not trust this POS on this computer yet</b>, so it asks each time and cannot remember the answer. Run the command below once to stop the questions.</p>}
         {qz.state === 'off' && <p>{qz.error} Check that its icon is near the Windows clock. If the browser asks whether this site may reach apps on this device, press Allow.</p>}
         <div className="flex flex-wrap gap-2">
           {qz.state !== 'connected' && <Button size="sm" onClick={qz.reconnect}><RefreshCw /> Try again</Button>}
           <Button size="sm" variant="outline" disabled={busy} onClick={() => confirm('Stop printing from this computer? Its printers have to be chosen again later.') && act(() => call('devices.revoke', { id: qz.station!.id }), 'This computer no longer prints')}>Stop using this computer</Button>
         </div>
-        <details>
-          <summary className="cursor-pointer font-semibold">Print without QZ Tray asking (do this once)</summary>
-          <p className="mt-2">This makes QZ Tray trust this POS, which signs every ticket. Open PowerShell with <b>Run as administrator</b> on this computer and run:</p>
+        <details open={qz.untrusted || qz.state === 'asking' || undefined}>
+          <summary className="cursor-pointer font-semibold">Stop QZ Tray asking (do this once)</summary>
+          <p className="mt-2">This makes QZ Tray on this computer trust the certificate this POS signs with. Open PowerShell from the Start menu, paste this and press Enter. Windows then asks for permission: press Yes.</p>
           <pre className="mt-1 rounded-xl bg-muted p-3 text-xs break-all whitespace-pre-wrap select-all">{`iwr -UseBasicParsing ${origin}/agent/qz-trust.ps1 -OutFile $env:TEMP\\qz-trust.ps1\npowershell -ExecutionPolicy Bypass -File $env:TEMP\\qz-trust.ps1 -Server ${origin}`}</pre>
-          <p className="mt-1">Then close QZ Tray and start it again.</p>
+          <p className="mt-1">It restarts QZ Tray by itself. Then press Try again, or reload this page.</p>
         </details>
       </div>
     </Card>
   )
+}
+
+/** Whether the server can sign at all, and for how long. */
+function Signing({ cert }: { cert: { data: OutputOf<'qz.certificate'> | null; error: string | null } }) {
+  const d = cert.data
+  const problem = !d
+    ? cert.error && `${cert.error} QZ Tray cannot be used until this is fixed.`
+    : d.daysLeft < 0 ? `The signing certificate expired on ${d.until}, so QZ Tray asks about every ticket. Make a new one.`
+    : d.daysLeft < 60 ? `The signing certificate expires on ${d.until}. Make a new one before then.`
+    : d.inDatabase ? 'The signing key is still in the database. Move to one in the server settings (QZ_PRIVATE_KEY and QZ_CERTIFICATE).' : ''
+  return problem ? <p role="alert" className="mb-3 rounded-xl bg-warning-soft p-3 text-sm">{problem} The steps are in docs/printing.md, under Signing.</p> : null
 }
 
 const LIKELY = /xp-?v?320|xp-?80|xprinter|pos-?80|80mm|thermal|receipt/i

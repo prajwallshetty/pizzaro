@@ -5,7 +5,8 @@ import type { SyncRequest } from '@/lib/agent-protocol'
 import { PrintQueue, type Journal } from '@/lib/print/queue'
 import { QzPrinters } from '@/lib/print/qz'
 import { exchange } from '@/lib/server/agents'
-import { signingKey, signRequest } from '@/lib/server/qz'
+import { certificateInfo, signingKey, signRequest } from '@/lib/server/qz'
+import { envKey, newKey } from '@/lib/server/qz-key'
 import { newShop, sell, type Shop } from './helpers'
 
 const { default: real } = await import('qz-tray')
@@ -13,6 +14,8 @@ let shop: Shop
 let certificate = ''
 beforeAll(async () => {
   shop = await newShop()
+  const k = newKey()
+  Object.assign(process.env, { QZ_PRIVATE_KEY: k.privateKey.replaceAll('\n', '\\n'), QZ_CERTIFICATE: k.certificate })
   await shop.db.setting.create({ data: { id: 'outlet', value: 'outlet-1' } })
   certificate = (await signingKey(shop.db)).certificate
 })
@@ -32,7 +35,7 @@ function fakeTray() {
   let tell!: (e: Status) => void
   let closed = () => {}
   const t = {
-    running: true, installed: [NAME, 'Microsoft Print to PDF'], after: ['PRINTING', 'COMPLETE'], reject: '', silent: false,
+    running: true, trusted: true, windows: 0, installed: [NAME, 'Microsoft Print to PDF'], after: ['PRINTING', 'COMPLETE'], reject: '', silent: false,
     printed: [] as string[], cleared: [] as number[], events: (s: string) => tell({ printerName: NAME, eventType: 'PRINTER', statusText: s, severity: '', message: '' }),
     quit() {
       t.running = active = false
@@ -44,6 +47,7 @@ function fakeTray() {
   const check = async (call: string, params: unknown, timestamp = Date.now()) => {
     const request = JSON.stringify({ call, params, timestamp })
     const signature = await new Promise<string>((ok, no) => sign(request)(ok, no))
+    if (!t.trusted) (t.windows++, await new Promise((r) => setTimeout(r, 900))) // someone presses Allow
     const v = createVerify('RSA-SHA512').update(createHash('sha256').update(request).digest('hex'))
     if (!v.verify(new X509Certificate(certificate).publicKey, signature, 'base64')) throw new Error('Bad signature on request')
   }
@@ -84,13 +88,38 @@ const bill = () => sell(shop, [shop.line('Cola')])
 const due = () => shop.db.printJob.updateMany({ where: { status: 'queued' }, data: { dueAt: new Date(0) } })
 
 describe('signing', () => {
-  it('makes one certificate for the shop and keeps it', async () => {
-    const [a, b] = await Promise.all([signingKey(shop.db), signingKey(shop.db)])
+  it('uses the key from the environment, and never tells it', async () => {
+    const [a, b] = [await signingKey(shop.db), await signingKey(shop.db)]
     expect(a.certificate).toBe(b.certificate)
+    const info = await certificateInfo(shop.db)
+    expect(JSON.stringify(info)).not.toContain('PRIVATE')
+    expect(info).toMatchObject({ certificate: a.certificate, inDatabase: false })
+    expect(info.daysLeft).toBeGreaterThan(3600)
+    expect(await shop.db.signingKey.count()).toBe(0)
     const c = new X509Certificate(a.certificate)
     expect(c.verify(c.publicKey)).toBe(true)
     expect(c.publicKey.export({ type: 'spki', format: 'pem' })).toBe(createPublicKey(a.privateKey).export({ type: 'spki', format: 'pem' }))
     expect(new Date(c.validTo).getFullYear()).toBeGreaterThan(new Date().getFullYear() + 8)
+  })
+  it('says what is wrong with the key', () => {
+    const [a, b] = [newKey(), newKey()]
+    const env = (QZ_PRIVATE_KEY: string, QZ_CERTIFICATE: string) => () => envKey({ QZ_PRIVATE_KEY, QZ_CERTIFICATE } as unknown as NodeJS.ProcessEnv)
+    expect(env('', '')()).toBeNull()
+    expect(env(a.privateKey, '')).toThrow('QZ_CERTIFICATE is missing')
+    expect(env(a.privateKey, b.certificate)).toThrow('do not belong together')
+    expect(env('x', a.certificate)).toThrow('cannot be read')
+    expect(env(`"${a.privateKey.replaceAll('\n', '\\n')}"`, a.certificate)()).toMatchObject({ certificate: a.certificate.trim() })
+  })
+  it('an older key in the database works until there is one in the environment', async () => {
+    const mine = { ...process.env }
+    const old = newKey()
+    await shop.db.signingKey.create({ data: { id: 1, ...old } })
+    delete process.env.QZ_PRIVATE_KEY
+    delete process.env.QZ_CERTIFICATE
+    expect(await certificateInfo(shop.db)).toMatchObject({ certificate: old.certificate, inDatabase: true })
+    Object.assign(process.env, { QZ_PRIVATE_KEY: mine.QZ_PRIVATE_KEY, QZ_CERTIFICATE: mine.QZ_CERTIFICATE })
+    expect((await signingKey(shop.db)).certificate).toBe(certificate)
+    expect(await shop.db.signingKey.count()).toBe(0)
   })
   it('does not sign what a browser makes up', async () => {
     const d = await station()
@@ -121,6 +150,28 @@ describe('printing with QZ Tray', () => {
     await b.round()
     expect((await jobs()).map((j) => [j.kind, j.status, j.proof])).toEqual([['kot', 'printed', 'sent'], ['receipt', 'printed', 'sent']])
     expect(b.tray.printed).toHaveLength(2)
+  })
+  it('a QZ Tray that does not trust the shop is asked as little as possible', async () => {
+    const d = await station()
+    await give(d)
+    const b = browser(d)
+    b.tray.trusted = false
+    expect(await b.printers.connect()).toBe(true)
+    expect(b.printers.state).toMatchObject({ state: 'connected', untrusted: true })
+    const before = b.tray.windows
+    for (let i = 0; i < 3; i++) await b.queue.probe()
+    await b.round()
+    expect(b.tray.windows).toBe(before)
+  })
+  it('says when the server cannot sign, instead of blaming QZ Tray', async () => {
+    const d = await station()
+    const mine = process.env.QZ_CERTIFICATE
+    process.env.QZ_CERTIFICATE = newKey().certificate
+    const b = browser(d)
+    expect(await b.printers.connect()).toBe(false)
+    process.env.QZ_CERTIFICATE = mine
+    expect(b.printers.state.error).toContain('do not belong together')
+    expect(await b.printers.connect()).toBe(true)
   })
   it('says no more than it knows', async () => {
     const d = await station()

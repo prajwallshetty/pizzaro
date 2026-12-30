@@ -13,7 +13,7 @@ import { QzPrinters, type QzState } from '@/lib/print/qz'
 
 type Station = { id: number; name: string }
 type View = QzState & { station: Station | null; here: boolean; reconnect: () => void }
-const none: QzState = { state: 'off', version: '', error: '' }
+const none: QzState = { state: 'off', version: '', error: '', untrusted: false }
 const Ctx = createContext<View>({ ...none, station: null, here: false, reconnect: () => {} })
 export const useQz = () => useContext(Ctx)
 
@@ -70,7 +70,7 @@ async function run(id: number, signal: AbortSignal, show: (s: QzState) => void, 
     },
     post: (body) => call('qz.sync', body) as Promise<SyncResponse>,
     send: (job, accepted) => printers.print(job, accepted),
-    discover: () => printers.discover(),
+    discover: (asked) => printers.discover(asked),
     probe: (p) => printers.probe(p),
     ready: () => printers.connected,
     log: (m, problem) => problem && console.warn('[print]', m),
