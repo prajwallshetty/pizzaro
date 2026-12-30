@@ -33,22 +33,45 @@ export async function applyMoves(tx: Tx, moves: Move[], info: MoveInfo) {
 
 export type Sold = { parts: Part[]; mods: Mod[]; config: CartLine; qty: number }
 
-/** Ingredients used by sold items, from the recipes. Items without a recipe use nothing. */
-export async function usageOf(tx: Tx, items: Sold[]): Promise<Map<number, number>> {
+/** Ingredients each of the sold items uses, from the recipes and with what is lost while preparing. Items without a recipe use nothing. */
+export async function usageEach(tx: Tx, items: Sold[]): Promise<Map<number, number>[]> {
   const productIds = [...new Set(items.flatMap((i) => i.parts.map((p) => p.productId)))]
   const modIds = [...new Set(items.flatMap((i) => i.mods.map((m) => m.id)))]
   const lines = await tx.recipeLine.findMany({ where: { OR: [{ productId: { in: productIds } }, { modifierId: { in: modIds } }] } })
-  const used = new Map<number, number>()
-  const add = (match: (l: (typeof lines)[number]) => boolean, sizeId: number | null, times: number) => {
-    for (const l of lines)
-      if (match(l) && (l.sizeId === null || l.sizeId === sizeId))
-        used.set(l.ingredientId, (used.get(l.ingredientId) ?? 0) + Number(l.qty) * times)
-  }
-  for (const i of items) {
-    for (const p of i.parts) add((l) => l.productId === p.productId, p.sizeId, i.qty)
-    for (const m of i.mods) add((l) => l.modifierId === m.id, i.config.sizeId, i.qty)
-  }
-  return used
+  return items.map((i) => {
+    const used = new Map<number, number>()
+    const add = (match: (l: (typeof lines)[number]) => boolean, sizeId: number | null) => {
+      for (const l of lines)
+        if (match(l) && (l.sizeId === null || l.sizeId === sizeId))
+          used.set(l.ingredientId, (used.get(l.ingredientId) ?? 0) + Number(l.qty) * (1 + l.wasteBps / 10000) * i.qty)
+    }
+    for (const p of i.parts) add((l) => l.productId === p.productId, p.sizeId)
+    for (const m of i.mods) add((l) => l.modifierId === m.id, i.config.sizeId)
+    return used
+  })
+}
+export async function usageOf(tx: Tx, items: Sold[]): Promise<Map<number, number>> {
+  const all = new Map<number, number>()
+  for (const one of await usageEach(tx, items)) for (const [id, qty] of one) all.set(id, (all.get(id) ?? 0) + qty)
+  return all
+}
+
+/** Share out what a bill's ingredients cost over its lines, by today's cost of each. The shares add up to exactly the total. */
+export async function costShares(tx: Tx, items: Sold[], total: number): Promise<number[]> {
+  const used = await usageEach(tx, items)
+  const rows = await tx.ingredient.findMany({ where: { id: { in: [...new Set(used.flatMap((u) => [...u.keys()]))] } }, select: { id: true, avgCost: true } })
+  const cost = new Map(rows.map((r) => [r.id, Number(r.avgCost)]))
+  const weights = used.map((u) => [...u].reduce((a, [id, qty]) => a + qty * (cost.get(id) ?? 0), 0))
+  const all = weights.reduce((a, b) => a + b, 0)
+  let seen = 0
+  let given = 0
+  return weights.map((w) => {
+    seen += w
+    const upTo = all ? Math.round((total * seen) / all) : 0
+    const share = upTo - given
+    given = upTo
+    return share
+  })
 }
 
 export async function defaultLocation(tx: Tx): Promise<number> {
@@ -95,6 +118,7 @@ export async function recordPurchase(tx: Tx, p: PurchaseInput, userName: string)
     const have = Math.max(0, Number((await tx.stock.aggregate({ where: { ingredientId: l.ingredientId }, _sum: { qty: true } }))._sum.qty ?? 0))
     const avg = (have * Number(ing.avgCost) + l.amount) / (have + l.qty)
     await tx.ingredient.update({ where: { id: l.ingredientId }, data: { avgCost: avg.toFixed(4) } })
+    await tx.ingredientPrice.create({ data: { ingredientId: l.ingredientId, businessDate: p.date, price: (l.amount / l.qty).toFixed(4), avgCost: avg.toFixed(4), source: 'purchase', userName } })
   }
   await applyMoves(
     tx,
@@ -111,18 +135,22 @@ export type StockRow = {
   lowLevel: number
   avgCost: number
   active: boolean
+  buyUnit: string
+  buySize: number
+  /** What one unit cost the last time it was bought, or as typed in. */
+  lastPrice: number | null
   total: number
   value: number
   low: boolean
   byLocation: Record<number, number>
 }
 export async function stockList(db: Tx): Promise<StockRow[]> {
-  const rows = await db.ingredient.findMany({ orderBy: { name: 'asc' }, include: { stock: true } })
+  const rows = await db.ingredient.findMany({ orderBy: { name: 'asc' }, include: { stock: true, prices: { orderBy: { id: 'desc' }, take: 1 } } })
   return rows.map((r) => {
     const total = r3(r.stock.reduce((a, s) => a + Number(s.qty), 0))
     const lowLevel = Number(r.lowLevel)
     return {
-      id: r.id, name: r.name, unit: r.unit, lowLevel, avgCost: Number(r.avgCost), active: r.active, total,
+      id: r.id, name: r.name, unit: r.unit, lowLevel, avgCost: Number(r.avgCost), active: r.active, buyUnit: r.buyUnit, buySize: Number(r.buySize), lastPrice: r.prices[0] ? Number(r.prices[0].price) : null, total,
       value: Math.round(Math.max(0, total) * Number(r.avgCost)),
       low: r.active && lowLevel > 0 && total <= lowLevel,
       byLocation: Object.fromEntries(r.stock.map((s) => [s.locationId, Number(s.qty)])),

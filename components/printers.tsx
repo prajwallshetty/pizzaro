@@ -18,7 +18,7 @@ const good = ['Reachable', 'Connected', 'Installed']
 const NEW: PrinterInput = { id: null, name: '', use: 'kitchen', type: 'network', host: '', port: 9100, device: '', systemName: '', columns: 48, checkStatus: true, itemWise: false, isDefault: false, active: true, deviceId: null }
 type Overview = OutputOf<'devices.overview'>
 type Act = (work: () => Promise<unknown>, done: string) => Promise<void>
-type Tickets = { kot: Pick<Settings['kot'], 'showPrices' | 'showCustomer'>; receipt: Pick<Settings['receipt'], 'autoPrint' | 'showLogo'> }
+type Tickets = { kot: Pick<Settings['kot'], 'showCustomer'>; receipt: Pick<Settings['receipt'], 'autoPrint' | 'showLogo'> }
 
 /** Everything about printing: the connection, which printer prints what, and what became of each ticket. */
 export function Printers({ tickets }: { tickets: Tickets }) {
@@ -202,7 +202,6 @@ function TicketCards({ first }: { first: Tickets }) {
     <div className="mb-3 grid items-start gap-3 lg:grid-cols-2">
       <Card className="space-y-4">
         <CardTitle title="KOT" hint="Prints by itself when a bill is confirmed or an order goes to the kitchen">{more}</CardTitle>
-        <Toggle label="Show prices" hint="Usually off" checked={t.kot.showPrices} onChange={(showPrices) => save('kot', { showPrices })} />
         <Toggle label="Show the customer's name" checked={t.kot.showCustomer} onChange={(showCustomer) => save('kot', { showCustomer })} />
       </Card>
       <Card className="space-y-4">

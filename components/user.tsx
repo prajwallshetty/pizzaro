@@ -1,7 +1,7 @@
 'use client'
 import { createContext, useContext, type ReactNode } from 'react'
 import type { Perm } from '@/lib/perms'
-import { payLabel, type PayMethod, type Role } from '@/lib/types'
+import { LATER, payLabel, type PayMethod, type Role } from '@/lib/types'
 
 type User = { id: number; name: string; role: Role; perms: Perm[] }
 /** link: messages carry a web address of the bill. */
@@ -12,9 +12,9 @@ export const UserProvider = ({ children, ...value }: Shared & { children: ReactN
 export const useUser = () => useContext(Ctx)!.user
 export const useWhatsapp = () => useContext(Ctx)!.whatsapp
 
-/** The payment methods from Settings: the ones money can move by, whether customers may pay later, and a name for any that ever was. */
+/** The payment methods from Settings: the ones money can move by, and a name for any that ever was. */
 export function useMethods() {
   const { methods } = useContext(Ctx)!
   const active = methods.filter((m) => m.active)
-  return { methods: active.filter((m) => m.id !== 'credit'), later: active.find((m) => m.id === 'credit'), label: (id: string) => payLabel(methods, id) }
+  return { methods: active.filter((m) => m.id !== LATER), label: (id: string) => payLabel(methods, id) }
 }

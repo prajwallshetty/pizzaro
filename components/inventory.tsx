@@ -6,6 +6,7 @@ import { can } from '@/lib/perms'
 import { money, rupees } from '@/lib/pricing'
 import type { OutputOf } from '@/lib/server/actions'
 import type { StockKind } from '@/lib/types'
+import { COMMON_UNITS, inStockUnits, unitsFor } from '@/lib/units'
 import { useAction, useSubmit } from './hooks'
 import { Button } from './ui/button'
 import { Badge, Card, CardTitle, Empty, Loading, PageHead, td, th } from './ui/card'
@@ -84,17 +85,31 @@ type FormProps = { onClose: () => void; onDone: () => void }
 const num = (s: string) => (s.trim() === '' || !Number.isFinite(Number(s)) ? NaN : Number(s))
 
 function ItemForm({ item, onClose, onDone }: FormProps & { item: Item | null }) {
-  const [x, setX] = useState({ name: item?.name ?? '', unit: item?.unit ?? 'g', low: item ? String(item.lowLevel) : '' })
+  const [x, setX] = useState({ name: item?.name ?? '', unit: item?.unit ?? 'g', low: item ? String(item.lowLevel) : '', buyUnit: item?.buyUnit ?? '', buySize: item ? String(item.buySize) : '1' })
+  const size = num(x.buySize) > 0 ? num(x.buySize) : 1
+  const was = item?.avgCost ? Math.round(item.avgCost * item.buySize) : null
+  const [price, setPrice] = useState<number | null>(was)
+  const known = COMMON_UNITS.includes(x.unit)
+  const [own, setOwn] = useState(!known)
   const { busy, submit } = useSubmit()
-  const save = async (active: boolean) => (await submit(() => call('inventory.saveItem', { id: item?.id ?? null, name: x.name, unit: x.unit, lowLevel: num(x.low) || 0, active }), active ? 'Saved' : 'Removed')) && onDone()
+  const save = async (active: boolean) => (await submit(() => call('inventory.saveItem', { id: item?.id ?? null, name: x.name, unit: x.unit, lowLevel: num(x.low) || 0, active, buyUnit: x.buyUnit.trim(), buySize: size, buyPrice: price === was ? null : price }), active ? 'Saved' : 'Removed')) && onDone()
   return (
     <Dialog open onClose={onClose} title={item ? `Edit ${item.name}` : 'Add ingredient'}>
-      <form className="space-y-4 p-6" onSubmit={(e) => (e.preventDefault(), void save(true))}>
+      <form className="space-y-4 overflow-y-auto p-6" onSubmit={(e) => (e.preventDefault(), void save(true))}>
         <Field label="Name"><Input required autoFocus maxLength={60} value={x.name} onChange={(e) => setX({ ...x, name: e.target.value })} /></Field>
         <div className="grid grid-cols-2 gap-4">
-          <Field label="Counted in" hint="Use small units for recipes"><Select value={x.unit} onChange={(e) => setX({ ...x, unit: e.target.value })}>{[...new Set(['g', 'kg', 'ml', 'l', 'pcs', x.unit])].map((u) => <option key={u}>{u}</option>)}</Select></Field>
+          <Field label="Counted in" hint="Grams and ml give the most exact costs"><Select value={own ? '' : x.unit} onChange={(e) => (setOwn(!e.target.value), setX({ ...x, unit: e.target.value }))}>{COMMON_UNITS.map((u) => <option key={u}>{u}</option>)}<option value="">Own unit</option></Select>{own && <Input required aria-label="Own unit" className="mt-2" maxLength={10} placeholder="For example: tray" value={x.unit} onChange={(e) => setX({ ...x, unit: e.target.value })} />}</Field>
           <Field label={`Warn me at (${x.unit})`} hint="Empty: no warning"><Input inputMode="decimal" value={x.low} onChange={(e) => setX({ ...x, low: e.target.value })} /></Field>
         </div>
+        <fieldset className="space-y-3 rounded-2xl bg-muted p-4">
+          <legend className="sr-only">How you buy it</legend>
+          <div className="grid grid-cols-2 gap-4">
+            <Field label="Bought as" hint="For example: block, sack, crate"><Input maxLength={20} value={x.buyUnit} placeholder={x.unit} onChange={(e) => setX({ ...x, buyUnit: e.target.value })} /></Field>
+            <Field label={x.buyUnit ? `${x.unit || 'Units'} in one ${x.buyUnit}` : `How many ${x.unit || 'units'}`}><Input inputMode="decimal" className="num" value={x.buySize} onChange={(e) => setX({ ...x, buySize: e.target.value })} /></Field>
+          </div>
+          <Field label={x.buyUnit ? `Price of one ${x.buyUnit}` : `Price of ${x.buySize || 1} ${x.unit}`} hint={price ? `₹${(price / size / 100).toFixed(price / size < 1000 ? 3 : 2)} for one ${x.unit}. Purchases keep it up to date by themselves.` : 'Purchases fill this in by themselves.'}><MoneyInput value={price} onChange={setPrice} /></Field>
+          {item && price !== null && price !== was && <p className="text-xs text-warning">For bills from now on. Old bills keep the cost they had, and the stock you have is valued again.</p>}
+        </fieldset>
         <div className="flex gap-2">{item && <Button variant="danger-outline" disabled={busy} onClick={() => window.confirm(`Remove ${item.name}? Its history stays.`) && void save(false)}>Remove</Button>}<Button type="submit" className="flex-1" disabled={busy}>Save</Button></div>
       </form>
     </Dialog>
@@ -295,40 +310,47 @@ function Recipes({ items, cloud, onStock }: { items: Item[]; cloud: boolean; onS
   )
 }
 
+const EMPTY_ROW = { ingredientId: 0, unit: '', waste: '', qty: {} }
 /** One row per ingredient, with an amount for every variant or one per variant. */
 function RecipeForm({ pick, items, cloud, onClose, onDone }: FormProps & { pick: { productId: number | null; modifierId: number | null; name: string; sizes: { id: number; name: string }[] }; items: Item[]; cloud: boolean }) {
   const saved = useAction('recipes.get', { productId: pick.productId, modifierId: pick.modifierId }).data
-  const [rows, setRows] = useState<{ ingredientId: number; qty: Record<string, string> }[] | null>(null)
+  const [rows, setRows] = useState<{ ingredientId: number; unit: string; waste: string; qty: Record<string, string> }[] | null>(null)
   const { busy, submit } = useSubmit()
   if (saved && !rows) {
-    const ids = [...new Set(saved.map((l) => l.ingredientId))]
-    setRows([...ids.map((ingredientId) => ({ ingredientId, qty: Object.fromEntries(saved.filter((l) => l.ingredientId === ingredientId).map((l) => [l.sizeId ?? 'all', String(l.qty)])) })), ...(ids.length ? [] : [{ ingredientId: 0, qty: {} }])])
+    const key = (l: (typeof saved)[number]) => `${l.ingredientId} ${l.wasteBps} ${l.unit}`
+    const groups = [...new Set(saved.map(key))].map((k) => saved.filter((l) => key(l) === k))
+    setRows([...groups.map((ls) => ({ ingredientId: ls[0].ingredientId, unit: ls[0].unit, waste: ls[0].wasteBps ? String(ls[0].wasteBps / 100) : '', qty: Object.fromEntries(ls.map((l) => [l.sizeId ?? 'all', String(l.qty)])) })), ...(groups.length ? [] : [EMPTY_ROW])])
   }
   const cols = [{ key: 'all', name: pick.sizes.length ? 'Every variant' : 'Amount' }, ...pick.sizes.map((z) => ({ key: String(z.id), name: z.name }))]
-  const lines = (rows ?? []).filter((r) => r.ingredientId).flatMap((r) => Object.entries(r.qty).filter(([, v]) => num(v) > 0).map(([k, v]) => ({ ingredientId: r.ingredientId, sizeId: k === 'all' ? null : Number(k), qty: num(v) })))
-  const cost = (key: string) => lines.filter((l) => l.sizeId === null || String(l.sizeId) === key).reduce((a, l) => a + l.qty * (items.find((i) => i.id === l.ingredientId)?.avgCost ?? 0), 0)
+  const lines = (rows ?? []).filter((r) => r.ingredientId).flatMap((r) => Object.entries(r.qty).filter(([, v]) => num(v) > 0).map(([k, v]) => ({ ingredientId: r.ingredientId, sizeId: k === 'all' ? null : Number(k), qty: num(v), unit: r.unit, wasteBps: Math.min(10000, Math.max(0, Math.round((num(r.waste) || 0) * 100))) })))
+  const cost = (key: string) => lines.filter((l) => l.sizeId === null || String(l.sizeId) === key).reduce((a, l) => {
+    const i = items.find((y) => y.id === l.ingredientId)
+    return a + (i ? l.qty * (inStockUnits(l.unit, i) ?? 0) * (1 + l.wasteBps / 10000) * i.avgCost : 0)
+  }, 0)
   return (
-    <Dialog open onClose={onClose} title={`Recipe: ${pick.name}`} className="sm:max-w-3xl">
+    <Dialog open onClose={onClose} title={`Recipe: ${pick.name}`} className="sm:max-w-4xl">
       <form className="flex min-h-0 flex-1 flex-col" onSubmit={async (e) => (e.preventDefault(), (await submit(() => call('recipes.save', { productId: pick.productId, modifierId: pick.modifierId, lines }), 'Recipe saved')) && onDone())}>
         <div className="space-y-3 overflow-y-auto p-6">
           {pick.sizes.length > 0 && <p className="text-sm text-muted-foreground">Fill in either one amount for every size, or an amount per size. If you fill in both, they are added together.</p>}
           {!rows ? <Loading /> : !items.length ? <Empty title="Add ingredients first" /> : (
             <div className="overflow-x-auto"><table className="w-full text-sm">
-              <thead><tr><th className={th}>Ingredient</th>{cols.map((c) => <th key={c.key} className={th}>{c.name}</th>)}<th /></tr></thead>
+              <thead><tr><th className={th}>Ingredient</th><th className={th}>Unit</th>{cols.map((c) => <th key={c.key} className={th}>{c.name}</th>)}<th className={th}>Wastage</th><th /></tr></thead>
               <tbody>{rows.map((r, i) => {
-                const unit = items.find((y) => y.id === r.ingredientId)?.unit
+                const item = items.find((y) => y.id === r.ingredientId)
                 return (
                   <tr key={i} className="[&>td]:p-1">
-                    <td><Select aria-label="Ingredient" className="min-w-40" value={r.ingredientId} onChange={(e) => setRows(rows.map((y, n) => (n === i ? { ...y, ingredientId: Number(e.target.value) } : y)))}><option value={0} disabled>Choose</option>{items.map((y) => <option key={y.id} value={y.id}>{y.name}</option>)}</Select></td>
-                    {cols.map((c) => <td key={c.key}><span className="relative block w-28"><Input aria-label={c.name} inputMode="decimal" className="num pr-10" value={r.qty[c.key] ?? ''} onChange={(e) => setRows(rows.map((y, n) => (n === i ? { ...y, qty: { ...y.qty, [c.key]: e.target.value } } : y)))} /><span className="absolute top-3 right-3 text-muted-foreground">{unit}</span></span></td>)}
+                    <td><Select aria-label="Ingredient" className="min-w-40" value={r.ingredientId} onChange={(e) => setRows(rows.map((y, n) => (n === i ? { ...y, ingredientId: Number(e.target.value), unit: items.find((z) => z.id === Number(e.target.value))!.unit } : y)))}><option value={0} disabled>Choose</option>{items.map((y) => <option key={y.id} value={y.id}>{y.name}</option>)}</Select></td>
+                    <td><Select aria-label="Unit" className="w-24" disabled={!item} value={r.unit} onChange={(e) => setRows(rows.map((y, n) => (n === i ? { ...y, unit: e.target.value } : y)))}>{(item ? unitsFor(item) : ['']).map((u) => <option key={u}>{u}</option>)}</Select></td>
+                    {cols.map((c) => <td key={c.key}><Input aria-label={c.name} inputMode="decimal" className="num w-24" value={r.qty[c.key] ?? ''} onChange={(e) => setRows(rows.map((y, n) => (n === i ? { ...y, qty: { ...y.qty, [c.key]: e.target.value } } : y)))} /></td>)}
+                    <td><span className="relative block w-20"><Input aria-label="Wastage, percent" inputMode="decimal" className="num pr-7" placeholder="0" value={r.waste} onChange={(e) => setRows(rows.map((y, n) => (n === i ? { ...y, waste: e.target.value } : y)))} /><span className="absolute top-3 right-3 text-muted-foreground">%</span></span></td>
                     <td><Button size="icon" variant="ghost" aria-label="Remove row" onClick={() => setRows(rows.filter((_, n) => n !== i))}><Trash2 /></Button></td>
                   </tr>
                 )
               })}</tbody>
-              <tfoot><tr className="num text-sm font-bold"><td className="p-2">Cost now</td>{cols.map((c) => <td key={c.key} className="p-2">{pick.sizes.length && c.key === 'all' ? '' : rupees(Math.round(cost(c.key)))}</td>)}</tr></tfoot>
+              <tfoot><tr className="num text-sm font-bold"><td className="p-2" colSpan={2}>Cost now</td>{cols.map((c) => <td key={c.key} className="p-2">{pick.sizes.length && c.key === 'all' ? '' : rupees(Math.round(cost(c.key)))}</td>)}<td colSpan={2} /></tr></tfoot>
             </table></div>
           )}
-          {rows && items.length > 0 && <Button size="sm" variant="outline" onClick={() => setRows([...rows, { ingredientId: 0, qty: {} }])}><Plus /> Add ingredient</Button>}
+          {rows && items.length > 0 && <Button size="sm" variant="outline" onClick={() => setRows([...rows, EMPTY_ROW])}><Plus /> Add ingredient</Button>}
         </div>
         {!cloud && pick.productId && saved && !saved.length && (
           <div className="flex items-center justify-between gap-3 border-t bg-muted px-6 py-3 text-sm">

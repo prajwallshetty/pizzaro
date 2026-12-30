@@ -1,5 +1,5 @@
 import { encodeDoc } from '../print/encode'
-import { cancelDoc, dayDoc, docText, kotDoc, receiptDoc, refundDoc, shiftDoc, testDoc, type Doc, type ShiftReport } from '../print/layout'
+import { cancelDoc, dayDoc, docText, kotDoc, paymentDoc, receiptDoc, refundDoc, shiftDoc, testDoc, type Doc, type ShiftReport } from '../print/layout'
 import { dayLabel, formatWhen } from '../time'
 import type { KotLine, PrintKind } from '../types'
 import { getLogo, getSettings, type Prisma, type Tx } from './db'
@@ -31,7 +31,7 @@ export async function renderJob(db: Tx, job: Job, printer: { name: string; colum
       return kotDoc(
         {
           shop: s.shop.name, title: s.kot.title, orderNo: o.orderNo, number: kot.number, kind: kot.kind, type: o.type, tableName: o.tableName, customer: s.kot.showCustomer ? o.customerName : '',
-          when: formatWhen(kot.at), note: kot.note, lines: (job.payload as { lines: KotLine[] }).lines, reprint, showPrices: s.kot.showPrices, quote: s.quotes.onKot ? o.quote : '',
+          when: formatWhen(kot.at), note: kot.note, lines: (job.payload as { lines: KotLine[] }).lines, reprint, quote: s.quotes.onKot ? o.quote : '',
         },
         printer.columns,
       )
@@ -45,6 +45,8 @@ export async function renderJob(db: Tx, job: Job, printer: { name: string; colum
       const r = o.refunds.find((x) => x.id === (job.payload as { refundId: number }).refundId)!
       return refundDoc(o, r, s, printer.columns, { reprint, logo })
     }
+    case 'payment':
+      return paymentDoc(await getOrder(db, job.orderId!), (job.payload as { ref: string }).ref, s, printer.columns, { reprint, logo })
     case 'shift':
       return shiftDoc(await shiftReport(db, (job.payload as { shiftId: number }).shiftId), s, printer.columns)
     case 'day': {

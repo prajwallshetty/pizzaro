@@ -4,6 +4,9 @@ import { ORDER_TYPES, payLabel, TYPE_LABEL, type OrderType } from '../types'
 import type { Perm } from '../perms'
 import { BOOK_REPORTS } from './book-reports'
 import { getSettings, Prisma, type Tx } from './db'
+import { earnings } from './costing'
+import { openAt } from './dues'
+import { refundsBy } from './register'
 import { stockList } from './stock'
 
 /*
@@ -159,11 +162,53 @@ const MAIN: ReportDef[] = [
     run: async (db, r) => {
       const { payments: methods } = await getSettings(db)
       const p = await paymentTotals(db, r)
-      const back = await db.refund.groupBy({ by: ['method'], where: { businessDate: { gte: r.from, lte: r.to } }, _sum: { amount: true } })
-      return withTotals([t('name', 'Method'), n('count', 'Payments'), m('amount', 'Received'), m('refunds', 'Refunded'), m('net', 'Net')], p.map((x) => {
-        const refunds = back.find((b) => b.method === x.method)?._sum.amount ?? 0
-        return { name: payLabel(methods, x.method), count: x.count, amount: x.amount, refunds, net: x.amount - refunds }
-      }))
+      const back = await refundsBy(db, { businessDate: { gte: r.from, lte: r.to } })
+      const later = await db.partyPayment.groupBy({ by: ['method'], where: { kind: 'customer', voidedAt: null, businessDate: { gte: r.from, lte: r.to } }, _sum: { amount: true } })
+      return withTotals([t('name', 'Method'), n('count', 'Payments'), m('amount', 'On bills'), m('later', 'For earlier bills'), m('refunds', 'Refunded'), m('net', 'Net')], p.map((x) => {
+        const got = later.find((l) => l.method === x.method)?._sum.amount ?? 0
+        const refunds = back.find((b) => b.method === x.method)?.amount ?? 0
+        return { name: payLabel(methods, x.method), count: x.count, amount: x.amount, later: got, refunds, net: x.amount + got - refunds }
+      }), '"Pay later" is what was left open on bills. What came in for it afterwards is under "For earlier bills".')
+    },
+  },
+  {
+    id: 'outstanding', group: 'Money', title: 'Outstanding bills', about: 'Bills not paid in full at the end of the period',
+    run: async (db, r) => {
+      const open = await openAt(db, r.to)
+      const os = new Map((await db.order.findMany({ where: { id: { in: open.map((o) => o.id) } } })).map((o) => [o.id, o]))
+      return withTotals([t('invoice', 'Bill'), t('order', 'Order'), t('date', 'Date'), t('customer', 'Customer'), t('mobile', 'Mobile'), t('table', 'Table'), m('total', 'Bill amount'), m('paid', 'Paid or refunded'), m('due', 'Still open')], open.map((x) => {
+        const o = os.get(x.id)!
+        return { invoice: o.invoiceNo, order: o.orderNo, date: x.day, customer: o.customerName, mobile: o.mobile, table: o.tableName, total: x.total, paid: x.total - x.due, due: x.due }
+      }), 'As it was at the end of the last day chosen, whatever was paid since.')
+    },
+  },
+  {
+    id: 'outstanding-customers', group: 'Money', title: 'Outstanding by customer', about: 'Who still has open bills',
+    run: async (db, r) => {
+      const open = await openAt(db, r.to)
+      const os = new Map((await db.order.findMany({ where: { id: { in: open.map((o) => o.id) } }, select: { id: true, customerId: true, customer: true } })).map((o) => [o.id, o]))
+      const rows = [...Map.groupBy(open, (x) => os.get(x.id)!.customerId ?? 0)].map(([id, xs]) => {
+        const c = os.get(xs[0].id)!.customer
+        return { name: id ? c!.name : 'No customer named', mobile: c?.mobile ?? '', bills: xs.length, oldest: xs.map((x) => x.day).sort()[0], due: xs.reduce((a, x) => a + x.due, 0) }
+      })
+      return withTotals([t('name', 'Customer'), t('mobile', 'Mobile'), n('bills', 'Open bills'), t('oldest', 'Oldest from'), m('due', 'Still open')], rows.sort((a, b) => b.due - a.due), 'As it was at the end of the last day chosen.')
+    },
+  },
+  {
+    id: 'collections', group: 'Money', title: 'Collections by cashier', about: 'Money taken for bills made earlier, by person and method',
+    run: async (db, r) => {
+      const { payments: methods } = await getSettings(db)
+      const rows = await db.partyPayment.groupBy({ by: ['userName', 'method'], where: { kind: 'customer', voidedAt: null, businessDate: { gte: r.from, lte: r.to } }, _sum: { amount: true }, _count: true, orderBy: [{ userName: 'asc' }, { method: 'asc' }] })
+      return withTotals([t('name', 'Cashier'), t('method', 'Method'), n('count', 'Payments'), m('amount', 'Collected')], rows.map((x) => ({ name: x.userName, method: payLabel(methods, x.method), count: x._count, amount: x._sum.amount ?? 0 })))
+    },
+  },
+  {
+    id: 'contribution', group: 'Money', title: 'Contribution by product', about: 'What each product leaves over after its own costs',
+    run: async (db, r) => {
+      const cols: Column[] = [t('name', 'Product'), t('size', 'Size'), t('category', 'Category'), n('qty', 'Sold'), m('revenue', 'Sales without GST'), m('ingredients', 'Ingredients'), m('packaging', 'Packaging'), m('other', 'Other'), m('contribution', 'Contribution'), { key: 'margin', label: 'Margin', type: 'percent' }]
+      const rows = await earnings(db, r)
+      return withTotals(cols, rows.filter((x) => x.costed).sort((a, b) => b.contribution - a.contribution).map(({ name, size, category, qty, revenue, ingredients, packaging, other, contribution, margin }) => ({ name, size, category, qty, revenue, ingredients, packaging, other, contribution, margin })),
+        `Contribution is what is left for rent, salaries and other running costs. It is not profit.${rows.some((x) => x.without.qty) ? ' Sales without a recipe at that time are left out, because their cost is not known.' : ''}`)
     },
   },
   {
@@ -421,6 +466,7 @@ export async function dashboard(db: Tx, today: string, span: Span = 'day') {
       return { type, count: x?._count ?? 0, total: x?._sum.total ?? 0 }
     }),
     lowStock: stock.filter((s) => s.low).map((s) => ({ id: s.id, name: s.name, unit: s.unit, total: s.total, lowLevel: s.lowLevel })),
+    due: await db.order.aggregate({ where: { status: 'confirmed', due: { gt: 0 } }, _count: true, _sum: { due: true } }).then((x) => ({ count: x._count, total: x._sum.due ?? 0 })),
     unpaid: { count: held.reduce((a, h) => a + h._count, 0), total: held.reduce((a, h) => a + (h._sum.total ?? 0), 0) },
   }
 }

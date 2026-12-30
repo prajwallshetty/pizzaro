@@ -73,5 +73,6 @@ Order lines store names, prices and tax as they were, so changing the menu never
 | 16 | Feedback QR code on bills, ratings on the dashboard | Done; not yet scanned from a real printed bill |
 | 17 | Online on Vercel, print agent for Windows, Printers screen | Done; not yet run on Vercel, Windows or a real printer |
 | 18 | QZ Tray in the open POS, signed tickets, Printer settings page | Done; tried with QZ Tray 2.2.6 on Linux, not yet on Windows or a real printer |
+| 19 | Notification bell, Pay later and pending payments, recipe costing and contribution, feedback page | Done; printing of the new tickets not yet tried on the shop's own printer |
 
 Not included, and possible later without changing the core: payment gateway (left out on purpose), online ordering, Zomato and Swiggy, table map, delivery riders, several branches.

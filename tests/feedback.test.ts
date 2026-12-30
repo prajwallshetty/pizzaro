@@ -51,7 +51,7 @@ describe('QR code on the bill', () => {
   it('is different for every bill and gives nothing away', async () => {
     const [a, b] = [await bill(), await bill()]
     expect(await urlOf(a.id)).not.toBe(await urlOf(b.id))
-    expect(await urlOf(a.id)).toMatch(/^https:\/\/bills\.example\.com\/f\/[\w-]{16}$/)
+    expect(await urlOf(a.id)).toMatch(/^https:\/\/bills\.example\.com\/feedback\/[\w-]{16}$/)
   })
   it('is left out when it is off, has no address to go to, or the bill is cancelled', async () => {
     const o = await bill()
@@ -67,7 +67,7 @@ describe('QR code on the bill', () => {
     const s = await getSettings(shop.db)
     const url = await urlOf(o.id)
     expect((await invoicePdf(o, s, true, url)).includes(url)).toBe(true)
-    expect((await invoicePdf(o, s)).includes('/f/')).toBe(false)
+    expect((await invoicePdf(o, s)).includes('/feedback/')).toBe(false)
   })
 })
 

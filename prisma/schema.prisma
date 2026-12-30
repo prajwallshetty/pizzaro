@@ -40,6 +40,7 @@ enum KitchenStatus {
   queued
   preparing
   ready
+  served
   completed
 }
 
@@ -57,6 +58,7 @@ enum PrintKind {
   shift
   day
   test
+  payment
 }
 
 enum PrintStatus {
@@ -222,6 +224,7 @@ model Product {
   groups      ProductModifierGroup[]
   slots       ComboSlot[]
   recipe      RecipeLine[]
+  costs       ProductCost[]
 }
 
 model ProductPrice {
@@ -392,15 +395,17 @@ model Order {
   gstInclusive   Boolean
   taxGroups      Json
   cost           Int     @default(0)
+  /// Still to be paid. Goes down with payments and refunds; the bill itself stays as it is.
+  due            Int     @default(0)
 
-  invoiceNo    String?   @unique
-  invoiceDate  String?
-  confirmedAt  DateTime? @db.Timestamptz(3)
-  shop         Json?
-  pointsEarned Int       @default(0)
-  refunded     Int       @default(0)
-  quote        String    @default("") // printed on the bill; never changes after that
-  feedbackToken String?  @unique // in the QR code on the bill
+  invoiceNo     String?   @unique
+  invoiceDate   String?
+  confirmedAt   DateTime? @db.Timestamptz(3)
+  shop          Json?
+  pointsEarned  Int       @default(0)
+  refunded      Int       @default(0)
+  quote         String    @default("") // printed on the bill; never changes after that
+  feedbackToken String?   @unique // in the QR code on the bill
 
   userId       Int
   userName     String
@@ -422,6 +427,7 @@ model Order {
   links    InvoiceLink[]
   shares   Share[]
   feedback Feedback?
+  duePaid  DuePaid[]
 
   @@unique([businessDate, orderSeq])
   @@index([invoiceDate, status])
@@ -453,6 +459,10 @@ model OrderItem {
   hsn          String?
   netTotal     Int     @default(0) // this line's share of the bill total
   refundedQty  Int     @default(0)
+  /// Costs of the whole line when it was billed. Null on bills from before this was kept.
+  cost         Int?
+  packCost     Int?
+  otherCost    Int?
 
   @@index([orderId])
 }
@@ -486,6 +496,8 @@ model Refund {
   method       String
   reason       String
   items        Json // [{ itemId, name, qty, amount }]
+  /// Part of the amount that lowered what was owed instead of being paid out.
+  offDue       Int      @default(0)
   cost         Int      @default(0)
   restocked    Boolean
   shiftId      Int
@@ -614,12 +626,15 @@ model Expense {
 // --- Inventory --------------------------------------------------------------
 
 model Ingredient {
-  id       Int            @id @default(autoincrement())
-  name     String         @unique
+  id       Int               @id @default(autoincrement())
+  name     String            @unique
   unit     String
-  lowLevel Decimal        @default(0) @db.Decimal(14, 3)
-  avgCost  Decimal        @default(0) @db.Decimal(14, 4) // paise per unit
-  active   Boolean        @default(true)
+  lowLevel Decimal           @default(0) @db.Decimal(14, 3)
+  avgCost  Decimal           @default(0) @db.Decimal(14, 4) // paise per unit
+  active   Boolean           @default(true)
+  buyUnit  String            @default("") // how it is bought, such as a 25 kg bag
+  buySize  Decimal           @default(1) @db.Decimal(14, 3) // units in one of those
+  prices   IngredientPrice[]
   stock    Stock[]
   recipes  RecipeLine[]
   moves    StockMove[]
@@ -657,7 +672,9 @@ model RecipeLine {
   sizeId       Int?
   ingredientId Int
   ingredient   Ingredient @relation(fields: [ingredientId], references: [id])
-  qty          Decimal    @db.Decimal(14, 3)
+  qty          Decimal    @db.Decimal(14, 6)
+  unit         String     @default("") // how the amount was typed, such as g for something kept in kg
+  wasteBps     Int        @default(0) // lost while preparing, on top of qty
 
   @@index([productId])
   @@index([modifierId])
@@ -792,17 +809,95 @@ model Share {
 
 /// What a customer said about a visit. The id is that of the bill, so there is one at most.
 model Feedback {
-  id      Int      @id
-  order   Order    @relation(fields: [id], references: [id])
-  overall Int
-  food    Int?
-  service Int?
-  comment String   @default("")
-  at      DateTime @default(now()) @db.Timestamptz(3)
+  id       Int               @id
+  order    Order             @relation(fields: [id], references: [id])
+  overall  Int
+  food     Int?
+  service  Int?
+  comment  String            @default("")
+  at       DateTime          @default(now()) @db.Timestamptz(3)
   /// False: it came in through the cloud copy, and the shop has not collected it yet.
-  atShop  Boolean  @default(true)
+  atShop   Boolean           @default(true)
+  name     String            @default("")
+  mobile   String            @default("")
+  followUp FeedbackFollowUp?
 
   @@index([at])
+}
+
+/// What the restaurant did about a rating. The rating itself never changes.
+model FeedbackFollowUp {
+  id         Int       @id
+  feedback   Feedback  @relation(fields: [id], references: [id])
+  note       String    @default("")
+  assignedTo String    @default("")
+  resolvedAt DateTime? @db.Timestamptz(3)
+  resolvedBy String?
+  updatedAt  DateTime  @default(now()) @updatedAt @db.Timestamptz(3)
+  userName   String
+}
+
+/// key: what it is about. While one with a key is open, the same thing is not reported again.
+model Notification {
+  id         Int                 @id @default(autoincrement())
+  category   String
+  important  Boolean             @default(false)
+  title      String
+  body       String              @default("")
+  href       String              @default("")
+  key        String?             @unique
+  jobId      Int?
+  createdAt  DateTime            @default(now()) @db.Timestamptz(3)
+  resolvedAt DateTime?           @db.Timestamptz(3)
+  states     NotificationState[]
+
+  @@index([createdAt])
+}
+
+model NotificationState {
+  id             Int          @id @default(autoincrement())
+  notificationId Int
+  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  userId         Int
+  readAt         DateTime?    @db.Timestamptz(3)
+  archivedAt     DateTime?    @db.Timestamptz(3)
+
+  @@unique([userId, notificationId])
+}
+
+/// Categories a person does not want. The id is that of the user.
+model NotificationPref {
+  id    Int      @id
+  muted String[] @default([])
+}
+
+/// Costs besides ingredients, for one piece. No size: for every size without a row of its own.
+model ProductCost {
+  id            Int     @id @default(autoincrement())
+  productId     Int
+  product       Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  sizeId        Int?
+  originalPrice Int?
+  packaging     Int     @default(0)
+  other         Int     @default(0)
+
+  // Unique per product and size through an index in the migration, which also covers "no size".
+  @@index([productId])
+}
+
+/// What an ingredient cost over time, in paise for one unit. Only ever added to.
+model IngredientPrice {
+  id           Int        @id @default(autoincrement())
+  ingredientId Int
+  ingredient   Ingredient @relation(fields: [ingredientId], references: [id])
+  at           DateTime   @default(now()) @db.Timestamptz(3)
+  businessDate String
+  price        Decimal    @db.Decimal(14, 4) // paid
+  avgCost      Decimal?   @db.Decimal(14, 4) // average after it; not known for old purchases
+  source       String // purchase | manual
+  userName     String
+
+  @@index([ingredientId, id])
 }
 
 model Quote {
@@ -889,9 +984,23 @@ model PartyPayment {
   userName     String
   at           DateTime  @default(now()) @db.Timestamptz(3)
   voidedAt     DateTime? @db.Timestamptz(3)
+  bills        DuePaid[]
 
   @@index([kind, businessDate])
   @@index([shiftId])
+}
+
+/// Which bills a customer's payment was for.
+model DuePaid {
+  id        Int          @id @default(autoincrement())
+  paymentId Int
+  payment   PartyPayment @relation(fields: [paymentId], references: [id])
+  orderId   Int
+  order     Order        @relation(fields: [orderId], references: [id])
+  amount    Int
+
+  @@index([orderId])
+  @@index([paymentId])
 }
 
 /// Rent, internet and the like. Shows up when due; it becomes an expense only when someone says it was paid.

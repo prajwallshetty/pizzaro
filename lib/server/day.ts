@@ -3,7 +3,8 @@ import { addDays, businessDate } from '../time'
 import { audit, getSettings, inTx, type DB, type Prisma, type Tx } from './db'
 import { enqueue, receiptPrinter } from './jobs'
 import { paymentTotals } from './reports'
-import { shiftSummary, type ShiftSummary } from './register'
+import { outstandingAt, type Outstanding } from './dues'
+import { refundsBy, shiftSummary, type ShiftSummary } from './register'
 
 type Line = { name: string; count: number; amount: number }
 export type DayReportData = {
@@ -28,6 +29,8 @@ export type DayReportData = {
   expenses: { category: string; amount: number }[]
   /** Dues received, suppliers and staff paid, money matched with the bank. Missing in older reports. */
   parties?: { label: string; amount: number }[]
+  /** Bills still to be paid when the day ended, and what came in for earlier ones. Missing in older reports. */
+  outstanding?: Outstanding
   shifts: { opened: string; closed: string | null; by: string; expected: number; counted: number | null }[]
 }
 
@@ -38,7 +41,7 @@ export async function dayReport(db: Tx, date: string): Promise<DayReportData> {
   const billed = { status: 'confirmed' as const, invoiceDate: date }
   const a = (await db.order.aggregate({ where: billed, _count: true, _sum: { subtotal: true, discount: true, taxable: true, cgst: true, sgst: true, roundOff: true, total: true } }))
   const sum = a._sum
-  const refunds = await db.refund.groupBy({ by: ['method'], where: { businessDate: date }, _sum: { amount: true } })
+  const refunds = await refundsBy(db, { businessDate: date })
   const cancelled = await db.order.aggregate({ where: { status: 'cancelled', mergedIntoId: null, businessDate: date }, _count: true, _sum: { total: true } })
   const paid = await paymentTotals(db, { from: date, to: date })
   const types = await db.order.groupBy({ by: ['type'], where: billed, _count: true, _sum: { total: true } })
@@ -53,19 +56,20 @@ export async function dayReport(db: Tx, date: string): Promise<DayReportData> {
   const clock = (d: Date) => new Intl.DateTimeFormat('en-GB', { timeZone: process.env.POS_TIMEZONE || 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }).format(d)
   const big = (rows: Line[]) => rows.sort((x, y) => y.amount - x.amount)
   const sales = sum.total ?? 0
-  const refunded = refunds.reduce((n, r) => n + (r._sum.amount ?? 0), 0)
+  const refunded = refunds.reduce((n, r) => n + r.amount, 0)
   return {
     bills: a._count, gross: sum.subtotal ?? 0, discount: sum.discount ?? 0, taxable: sum.taxable ?? 0, cgst: sum.cgst ?? 0, sgst: sum.sgst ?? 0, roundOff: sum.roundOff ?? 0,
     sales, refunded, net: sales - refunded, average: a._count ? Math.round(sales / a._count) : 0,
     free: given.reduce((n, i) => n + i.freeValue * i.qty, 0),
     cancelled: { count: cancelled._count, amount: cancelled._sum.total ?? 0 },
-    payments: paid.map((p) => ({ method: p.method, amount: p.amount, refunded: refunds.find((r) => r.method === p.method)?._sum.amount ?? 0 })),
+    payments: paid.map((p) => ({ method: p.method, amount: p.amount, refunded: refunds.find((r) => r.method === p.method)?.amount ?? 0 })),
     types: ORDER_TYPES.flatMap((t) => types.filter((x) => x.type === t).map((x) => ({ name: TYPE_LABEL[t], count: x._count, amount: x._sum.total ?? 0 }))),
     categories: big(categories.map((c) => ({ name: c.categoryName, count: c._sum.qty ?? 0, amount: c._sum.netTotal ?? 0 }))),
     cashiers: big(cashiers.map((c) => ({ name: c.userName, count: c._count, amount: c._sum.total ?? 0 }))),
     top: products.map((p) => ({ name: p.name, count: p._sum.qty ?? 0, amount: p._sum.netTotal ?? 0 })),
     expenses: expenses.map((e) => ({ category: e.category, amount: e._sum.amount ?? 0 })),
     parties: parties.map((p) => ({ label: PARTY_LABEL[p.kind] ?? p.kind, amount: (p.kind === 'customer' ? 1 : -1) * (p._sum.amount ?? 0) })),
+    outstanding: await outstandingAt(db, date),
     shifts: await Promise.all(
       shifts.map(async (s) => ({
         opened: clock(s.openedAt), closed: s.closedAt && clock(s.closedAt), by: s.closedBy ?? s.openedBy, counted: s.countedCash,
@@ -91,6 +95,7 @@ export async function closeDays(db: DB, now = Date.now()): Promise<string[]> {
     ...(await db.order.findMany({ where: { businessDate: span }, distinct: ['businessDate'], select: { businessDate: true } })),
     ...(await db.refund.findMany({ where: { businessDate: span }, distinct: ['businessDate'], select: { businessDate: true } })),
     ...(await db.expense.findMany({ where: { businessDate: span }, distinct: ['businessDate'], select: { businessDate: true } })),
+    ...(await db.partyPayment.findMany({ where: { businessDate: span }, distinct: ['businessDate'], select: { businessDate: true } })),
     ...(await db.shift.findMany({ where: { businessDate: span }, distinct: ['businessDate'], select: { businessDate: true } })),
   ].map((x) => x.businessDate))
   const done = [...days].sort()
@@ -99,6 +104,8 @@ export async function closeDays(db: DB, now = Date.now()): Promise<string[]> {
       const data = (await dayReport(tx, date)) as unknown as Prisma.InputJsonValue
       const { count } = await tx.dayReport.createMany({ data: [{ businessDate: date, data }], skipDuplicates: true })
       if (!count) return
+      // Food of a day that is over has been handed out, whether anyone pressed the buttons or not.
+      await tx.order.updateMany({ where: { businessDate: date, status: 'confirmed', kitchenStatus: { in: ['queued', 'preparing', 'ready', 'served'] } }, data: { kitchenStatus: 'completed' } })
       await audit(tx, { id: null, name: 'System' }, 'day.report', `Day report for ${date} saved`)
       const printer = s.pos.printDayReport && date === done.at(-1) ? await receiptPrinter(tx) : null
       if (printer) await enqueue(tx, { kind: 'day', printerId: printer.id, payload: { date }, dedupeKey: `day:${date}` })

@@ -2,7 +2,7 @@ import { money, pct } from '../pricing'
 import type { DayReportData } from '../server/day'
 import type { ShiftSummary } from '../server/register'
 import type { Settings } from '../settings'
-import { payLabel, TYPE_LABEL, type KotLine, type OrderDTO, type OrderType, type RefundDTO } from '../types'
+import { LATER, payLabel, payStatus, received, TYPE_LABEL, type KotLine, type OrderDTO, type OrderType, type RefundDTO } from '../types'
 
 /** One printed row. `big` doubles height; `wide` doubles width too, so half as many characters fit. */
 export type Row = { text: string; bold?: boolean; big?: boolean; wide?: boolean; center?: boolean; logo?: true | Dots; /** Text of a QR code. */ qr?: string }
@@ -69,7 +69,6 @@ export type KotTicket = {
   note: string
   lines: KotLine[]
   reprint: boolean
-  showPrices: boolean
   quote?: string
 }
 
@@ -97,7 +96,6 @@ export function kotDoc(k: KotTicket, columns: number): Doc {
     for (const p of l.parts) b.line(`- ${p}`, { bold: true }, 4)
     for (const m of l.mods) b.line(`+ ${m}`, {}, 4)
     if (l.note) b.line(`>> ${l.note}`, { bold: true }, 4)
-    if (k.showPrices && k.kind !== 'cancel') b.pair('', money(l.amount))
   })
   b.rule('=')
   if (k.note) b.line(`${k.kind === 'cancel' ? 'Reason' : 'NOTE'}: ${k.note}`, { bold: true, big: k.kind !== 'cancel' })
@@ -174,8 +172,11 @@ export function receiptDoc(o: OrderDTO, s: Settings, columns: number, opts: Opts
   if (o.roundOff) b.pair('Round off', money(o.roundOff))
   b.rule('=').pair('TOTAL', `Rs.${money(o.total)}`, { bold: true, big: true }).rule('=')
   if (o.taxGroups.length && o.gstInclusive) b.line('Prices include GST')
-  for (const p of o.payments) b.pair(`Paid by ${payLabel(s.payments, p.method)}${p.ref && ` (${p.ref})`}`, money(p.amount))
+  for (const p of received(o)) b.pair(`Paid by ${payLabel(s.payments, p.method)}${p.ref && ` (${p.ref})`}`, money(p.amount))
   for (const r of o.refunds) b.pair(`Refunded ${r.number}`, `-${money(r.amount)}`)
+  const pay = o.status === 'confirmed' ? payStatus(o) : null
+  if (pay === 'unpaid' || pay === 'partial') b.pair('TO BE PAID', `Rs.${money(o.due)}`, { bold: true }).line(pay === 'unpaid' ? 'PAYMENT PENDING' : 'PARTIALLY PAID', { center: true, bold: true, big: true })
+  else if (pay) b.line(pay === 'paid' ? 'PAID' : 'REFUNDED', { center: true, bold: true })
   if (o.customer && o.pointsEarned) b.line(`Points earned: ${o.pointsEarned}`)
   // The last thing on the paper, below everything that has to be there.
   if (o.quote) (b.rows.push({ text: '' }), b.line(`"${o.quote}"`, { center: true }))
@@ -194,7 +195,9 @@ export function refundDoc(o: OrderDTO, r: RefundDTO, s: Settings, columns: numbe
   b.rule()
   if (r.cgst || r.sgst) b.line('Includes GST:').pair('CGST', money(r.cgst), {}, 1).pair('SGST', money(r.sgst), {}, 1)
   b.rule('=').pair('REFUND', `Rs.${money(r.amount)}`, { bold: true, big: true }).rule('=')
-  b.pair('Paid back by', payLabel(s.payments, r.method)).line(`Reason: ${r.reason}`)
+  if (r.offDue) b.pair('Taken off what was open', money(r.offDue))
+  if (r.amount > r.offDue) b.pair(`Paid back by ${payLabel(s.payments, r.method)}`, money(r.amount - r.offDue))
+  b.line(`Reason: ${r.reason}`)
   if (s.refundSlip.footer) b.rows.push({ text: '' }), b.line(s.refundSlip.footer, { center: true })
   if (s.refundSlip.signature) b.rows.push({ text: '' }, { text: '' }), b.line('Customer signature: ______________')
   return b.rows
@@ -210,9 +213,31 @@ export function cancelDoc(o: OrderDTO, s: Settings, columns: number, opts: Opts 
   b.line(`Order: ${o.orderNo}  ${TYPE_LABEL[o.type]}`).line(`Billed: ${o.confirmedWhen ?? o.createdWhen}`).line(`Cancelled: ${o.cancelledWhen}`).rule()
   for (const i of o.items) b.pair(`${i.qty} x ${i.size ? `${i.name} (${i.size})` : i.name}`, money(i.lineTotal))
   b.rule('=').pair('CANCELLED', `Rs.${money(o.total)}`, { bold: true, big: true }).rule('=')
-  for (const p of o.payments) b.pair(`Pay back, ${payLabel(s.payments, p.method)}`, money(p.amount))
+  for (const p of received(o)) b.pair(`Pay back, ${payLabel(s.payments, p.method)}`, money(p.amount))
+  if (o.payments.some((p) => p.method === LATER) && !received(o).length) b.line('Was not paid, nothing to give back')
   b.line(`Reason: ${o.cancelReason}`).line(`Approved by: ${o.cancelledBy}`)
   if (s.cancelSlip.footer) b.rows.push({ text: '' }), b.line(s.cancelSlip.footer, { center: true })
+  return b.rows
+}
+
+/** For money taken after the bill was made. `ref` is the one taking, which can be cash and card together. */
+export function paymentDoc(o: OrderDTO, ref: string, s: Settings, columns: number, opts: Opts = {}): Doc {
+  const b = new Builder(columns)
+  header(b, s, o, opts.logo)
+  const now = o.collected.filter((c) => c.ref === ref)
+  b.line('PAYMENT RECEIPT', { center: true, bold: true, big: true })
+  if (opts.reprint) b.line('(Duplicate copy)', { center: true })
+  if (now[0]) b.line(`No: P${now[0].id}`).line(`Date: ${now[0].when}`).line(`Received by: ${now[0].user}`)
+  b.line(`For invoice: ${o.invoiceNo}`).line(`Order: ${o.orderNo}`)
+  if (o.customerName) b.line(`Customer: ${o.customerName}`)
+  b.rule()
+  for (const c of now) b.pair(payLabel(s.payments, c.method), money(c.amount))
+  b.rule('=').pair('RECEIVED', `Rs.${money(now.reduce((a, c) => a + c.amount, 0))}`, { bold: true, big: true }).rule('=')
+  b.pair('Bill total', money(o.total))
+  if (o.refunded) b.pair('Refunded', `-${money(o.refunded)}`)
+  if (o.due) b.pair('STILL TO BE PAID', money(o.due), { bold: true })
+  else b.line('PAID IN FULL', { center: true, bold: true })
+  if (s.receipt.footer) (b.rows.push({ text: '' }), b.line(s.receipt.footer, { center: true }))
   return b.rows
 }
 
@@ -267,6 +292,11 @@ export function dayDoc(d: DayReportData, day: string, s: Settings, columns: numb
   for (const e of d.expenses) b.pair(e.category, money(e.amount))
   if (d.parties?.length) part('OTHER MONEY')
   for (const e of d.parties ?? []) b.pair(e.label, money(e.amount))
+  if (d.outstanding) {
+    const { all, today, collected } = d.outstanding
+    part('STILL TO BE PAID').pair(`From today (${today.count})`, money(today.amount)).pair(`All open bills (${all.count})`, money(all.amount), { bold: true })
+    for (const c of collected) b.pair(`Collected, ${payLabel(s.payments, c.method)}`, money(c.amount))
+  }
   if (d.shifts.length) part('CASH')
   for (const x of d.shifts) {
     b.line(`${x.opened} to ${x.closed ?? 'still open'}`).pair('Expected', money(x.expected), {}, 2)

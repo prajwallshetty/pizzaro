@@ -21,7 +21,10 @@ ESC/POS printers <--TCP / USB / spooler-- local service --'                  '--
 | `lib/server/books.ts`, `money.ts`, `book-reports.ts` | Double entry, payments to and from people, statements |
 | `lib/attendance.ts`, `lib/server/staffing.ts` | Hours, lateness, pay |
 | `lib/whatsapp.ts`, `lib/server/share.ts`, `lib/server/pdf.ts` | Message, bill links, PDFs |
-| `lib/server/feedback.ts`, `app/f/`, `lib/print/qr.ts` | Ratings through the QR code on the bill |
+| `lib/server/feedback.ts`, `app/feedback/`, `lib/print/qr.ts` | Ratings through the QR code on the bill, and their follow-up |
+| `lib/server/dues.ts` | Bills with Pay later: what is open on each, and collecting it |
+| `lib/server/costing.ts`, `lib/units.ts` | Recipe cost, contribution, price changes |
+| `lib/server/notify.ts`, `notifications.ts`, `components/notifications.tsx` | The bell: one record per problem, read and archived per person |
 | `lib/server/stock.ts`, `register.ts`, `reports.ts` | Stock, shifts and cash, reports |
 | `lib/server/actions/` | Everything the screens can ask for |
 | `lib/print/` | Ticket layouts, ESC/POS encoding, connections |
@@ -60,6 +63,9 @@ Each line remembers how many were sent to the kitchen (`sentQty`). Saving prints
 | Nothing is booked twice | Every entry has a unique `source`, such as `sale:15` |
 | The past stays as it was | Entries are append-only; corrections are reversal entries; closed periods refuse new ones |
 | Bill links cannot be guessed or read from the database | 32 random bytes, stored only as a hash, with expiry and withdrawal |
+| A payment is never taken twice | `clientRef` per collection, the bill row is locked, and the database refuses to go below nothing owed |
+| Old profit figures stay as they were | Every line of a bill keeps the cost it had when it was made |
+| One notification per problem | A unique key per problem; it settles by itself when the problem is gone |
 | One rating per bill, never altered | The rating's id is the bill's id; the table is append-only |
 | No false delivery claims | A share row means "WhatsApp was opened". There is no "sent" state. |
 | Actions are traceable | Append-only audit log, with who asked and who approved |

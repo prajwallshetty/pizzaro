@@ -37,7 +37,7 @@ export const settingsSchema = z.object({
     footer: text(200),
     autoPrint: z.boolean(),
   }),
-  kot: z.object({ title: text(30), showPrices: z.boolean(), showCustomer: z.boolean(), quickNotes: z.array(text(40).min(1)).max(20) }),
+  kot: z.object({ title: text(30), showCustomer: z.boolean(), quickNotes: z.array(text(40).min(1)).max(20) }),
   cancelSlip: z.object({ title: text(30).min(1, 'The cancellation slip needs a title'), footer: text(200), autoPrint: z.boolean() }),
   refundSlip: z.object({ title: text(30).min(1, 'The refund receipt needs a title'), footer: text(200), signature: z.boolean(), autoPrint: z.boolean() }),
   payments: z
@@ -49,6 +49,8 @@ export const settingsSchema = z.object({
     /** When ingredients leave the stock. */
     stockWhen: z.enum(['bill', 'kitchen']),
     printDayReport: z.boolean(),
+    /** Nobody needs it: the cashier's screen prints the KOT. For kitchens that also want a screen. */
+    kitchenScreen: z.boolean(),
     defaultType: z.enum(['dine_in', 'takeaway', 'pickup', 'delivery']),
     tables: z.array(text(12).min(1)).max(100),
     cashierMaxDiscountBps: z.number().int().min(0).max(10000),
@@ -96,13 +98,13 @@ export const DEFAULT_SETTINGS: Settings = {
   tax: { enabled: true, defaultBps: 500, inclusive: false, roundOff: true },
   numbering: { orderPrefix: '', invoicePrefix: 'INV', refundPrefix: 'CN', dayStartHour: 4, yearStartMonth: 4 },
   receipt: { template: 'standard', showLogo: true, header: '', footer: 'Thank you for choosing us!\nCome hungry. Leave happy.', autoPrint: true },
-  kot: { title: '', showPrices: false, showCustomer: true, quickNotes: ['Less spicy', 'Extra spicy', 'No onion', 'No garlic', 'Pack separately'] },
+  kot: { title: '', showCustomer: true, quickNotes: ['Less spicy', 'Extra spicy', 'No onion', 'No garlic', 'Pack separately'] },
   cancelSlip: { title: 'BILL CANCELLED', footer: '', autoPrint: true },
   refundSlip: { title: 'CREDIT NOTE (REFUND)', footer: '', signature: true, autoPrint: true },
   payments: [{ id: 'cash', label: 'Cash', active: true }, { id: 'upi', label: 'UPI', active: true }, { id: 'card', label: 'Card', active: true }, { id: 'other', label: 'Other', active: true }, { id: 'credit', label: 'Pay later', active: false }],
   pos: {
     stockWhen: 'bill',
-    printDayReport: true,
+    printDayReport: true, kitchenScreen: false,
     defaultType: 'takeaway',
     tables: [],
     cashierMaxDiscountBps: 1000,

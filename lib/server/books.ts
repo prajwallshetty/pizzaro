@@ -94,13 +94,14 @@ export const postSale = (tx: Tx, o: Bill, payments: { method: string; amount: nu
   })
 }
 
-type Back = { id: number; number: string; method: string; amount: number; taxable: number; cgst: number; sgst: number; businessDate: string; userName: string }
+type Back = { id: number; number: string; method: string; amount: number; offDue: number; taxable: number; cgst: number; sgst: number; businessDate: string; userName: string }
 export const postRefund = (tx: Tx, r: Back, customerId: number | null, at: number) =>
   post(tx, {
     date: r.businessDate, kind: 'refund', source: `refund:${r.id}`, memo: `Credit note ${r.number}`, user: r.userName, at,
     sides: [
       { account: 'returns', amount: r.taxable }, { account: 'cgst', amount: r.cgst }, { account: 'sgst', amount: r.sgst },
-      { account: receivedInto(r.method), amount: -r.amount, ...(r.method === ON_ACCOUNT && { customerId }) },
+      { account: 'receivable', amount: -r.offDue, customerId },
+      { account: receivedInto(r.method), amount: r.offDue - r.amount, ...(r.method === ON_ACCOUNT && { customerId }) },
     ],
   })
 

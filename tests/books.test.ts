@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { balances, ledger, manualEntry, openBalances, owed, undoEntry } from '@/lib/server/books'
 import { balanceSheet, cashFlow, profitAndLoss } from '@/lib/server/book-reports'
 import { saveSettings } from '@/lib/server/db'
+import { collect } from '@/lib/server/dues'
 import { addPayment, addPurchase, nextDue, returnPurchase, settleRecurring, voidPayment, type PaymentInput } from '@/lib/server/money'
 import { attachCustomer, cancelOrder, refundOrder } from '@/lib/server/orders'
 import { addExpense, closeShift, currentShift, moveCash, openShift, voidExpense } from '@/lib/server/register'
@@ -113,9 +114,14 @@ describe('bills', () => {
 })
 
 describe('customers who pay later', () => {
-  it('needs a customer, then collects no more than is owed', async () => {
+  it('collects no more than is owed', async () => {
     const line = [shop.line('Margherita', { s: 'M' })]
-    await expect(sellBy('credit', line)).rejects.toThrow()
+
+    // Nobody has to be named for a bill to be paid later. This one is settled again so that only Asha owes below.
+    const nobody = await sellBy('credit', line)
+    expect(nobody).toMatchObject({ due: nobody.total, customer: null })
+    expect(await owed(shop.db, 'receivable', { customerId: asha })).toBe(0)
+    await collect(shop.db, { clientRef: ref(), orderId: nobody.id, payments: [{ method: 'upi', amount: nobody.total }] }, shop.who, NOON)
     const o = await sellBy('credit', line, { customerId: asha })
     expect(await owed(shop.db, 'receivable', { customerId: asha })).toBe(o.total)
     await expect(pay({ kind: 'customer', customerId: asha, amount: o.total + 1 })).rejects.toThrow('only owes')

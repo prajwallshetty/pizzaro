@@ -7,6 +7,8 @@ import { addPurchase, returnPurchase, settleRecurring } from '../money'
 import { addExpense, closeShift, currentShift, moveCash, openShift, voidExpense } from '../register'
 import { allReports, dashboard, mayRead, runReport } from '../reports'
 import { applyMoves, stockList, type Move } from '../stock'
+import { setIngredientCost } from '../costing'
+import { inStockUnits } from '../../units'
 import { dayReport, type DayReportData } from '../day'
 import { command, query } from './define'
 import { enqueue, receiptPrinter } from '../jobs'
@@ -100,12 +102,13 @@ export const office = {
       id: m.id, when: formatWhen(m.at), name: m.ingredient.name, unit: m.ingredient.unit, location: m.location.name, kind: m.kind, qty: Number(m.qty), value: m.value, note: m.note, user: m.userName, orderId: m.orderId,
     })),
   ),
-  'inventory.saveItem': command('inventory', z.object({ id: id.nullable(), name: text(60).min(1, 'Enter a name'), unit: text(10).min(1, 'Enter a unit'), lowLevel: z.number().min(0).max(1e8), active: z.boolean() }), async ({ db, input: { id: iid, ...data }, user }) =>
+  'inventory.saveItem': command('inventory', z.object({ id: id.nullable(), name: text(60).min(1, 'Enter a name'), unit: text(10).min(1, 'Enter a unit'), lowLevel: z.number().min(0).max(1e8), active: z.boolean(), buyUnit: text(20).optional(), buySize: qty.optional(), /** For one purchase unit. Null leaves the cost alone. */ buyPrice: money.nullish() }), async ({ db, input: { id: iid, buyPrice, ...data }, user, now }) =>
     unique('ingredient', () => inTx(db, async (tx) => {
       const old = iid ? await tx.ingredient.findUniqueOrThrow({ where: { id: iid } }) : null
       if (old && old.unit !== data.unit && (await tx.stockMove.count({ where: { ingredientId: old.id } }))) throw new AppError(409, 'UNIT', 'The unit cannot change once there is stock. Add a new ingredient instead.')
       const saved = old ? await tx.ingredient.update({ where: { id: old.id }, data }) : await tx.ingredient.create({ data })
       if (!old) await audit(tx, user, 'stock.item', `Ingredient ${data.name} added`)
+      if (buyPrice) await setIngredientCost(tx, saved.id, buyPrice / Number(saved.buySize), user, now)
       return { id: saved.id }
     })),
   ),
@@ -161,7 +164,11 @@ export const office = {
       }),
   ),
   'recipes.get': query('inventory', z.object({ productId: id.nullable(), modifierId: id.nullable() }), async ({ db, input }) =>
-    (await db.recipeLine.findMany({ where: { productId: input.productId, modifierId: input.modifierId }, orderBy: { id: 'asc' } })).map((l) => ({ ingredientId: l.ingredientId, sizeId: l.sizeId, qty: Number(l.qty) })),
+    (await db.recipeLine.findMany({ where: { productId: input.productId, modifierId: input.modifierId }, orderBy: { id: 'asc' }, include: { ingredient: true } })).map((l) => {
+      // Kept in the unit of the stock, shown in the unit it was written in.
+      const one = inStockUnits(l.unit, { ...l.ingredient, buySize: Number(l.ingredient.buySize) })
+      return { ingredientId: l.ingredientId, sizeId: l.sizeId, qty: Math.round((Number(l.qty) / (one ?? 1)) * 1e4) / 1e4, unit: one ? l.unit || l.ingredient.unit : l.ingredient.unit, wasteBps: l.wasteBps }
+    }),
   ),
   'recipes.covered': query('inventory', none, async ({ db }) => {
     const rows = await db.recipeLine.findMany({ distinct: ['productId', 'modifierId'], select: { productId: true, modifierId: true } })
@@ -183,12 +190,19 @@ export const office = {
   ),
   'recipes.save': command(
     'inventory',
-    z.object({ productId: id.nullable(), modifierId: id.nullable(), lines: z.array(z.object({ ingredientId: id, sizeId: id.nullable(), qty })).max(300) })
+    z.object({ productId: id.nullable(), modifierId: id.nullable(), lines: z.array(z.object({ ingredientId: id, sizeId: id.nullable(), qty, unit: text(20).default(''), wasteBps: z.number().int().min(0).max(100_00).default(0) })).max(300) })
       .refine((r) => (r.productId === null) !== (r.modifierId === null), 'Choose a product or an extra'),
     async ({ db, input: { lines, ...owner }, user }) =>
       inTx(db, async (tx) => {
+        const items = new Map((await tx.ingredient.findMany({ where: { id: { in: lines.map((l) => l.ingredientId) } } })).map((i) => [i.id, i]))
+        const data = lines.map((l) => {
+          const i = items.get(l.ingredientId)
+          const one = i && inStockUnits(l.unit, { ...i, buySize: Number(i.buySize) })
+          if (!one) throw new AppError(400, 'UNIT', `${i?.name ?? 'An ingredient'} is kept in ${i?.unit}, which cannot be worked out from ${l.unit}.`)
+          return { ...l, ...owner, qty: (l.qty * one).toFixed(6) }
+        })
         await tx.recipeLine.deleteMany({ where: owner })
-        await tx.recipeLine.createMany({ data: lines.map((l) => ({ ...l, ...owner })) })
+        await tx.recipeLine.createMany({ data })
         const name = owner.productId ? (await tx.product.findUniqueOrThrow({ where: { id: owner.productId } })).name : (await tx.modifier.findUniqueOrThrow({ where: { id: owner.modifierId! } })).name
         await audit(tx, user, 'recipe.save', `Recipe for ${name} changed`)
       }),

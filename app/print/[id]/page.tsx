@@ -4,7 +4,9 @@ import { money, rupees } from '@/lib/pricing'
 import { sessionUser } from '@/lib/server/auth'
 import { getDb, getSettings } from '@/lib/server/db'
 import { getOrder } from '@/lib/server/orders'
-import { TYPE_LABEL } from '@/lib/types'
+import { qrPath } from '@/lib/print/qr'
+import { feedbackUrl } from '@/lib/server/feedback'
+import { payLabel, payStatus, received, TYPE_LABEL } from '@/lib/types'
 
 export default async function PrintPage({
   params,
@@ -22,6 +24,10 @@ export default async function PrintPage({
   const o = await getOrder(db, Number(id))
   const s = await getSettings(db)
   const isKot = kind === 'kot'
+  const kot = isKot ? await db.kot.findFirst({ where: { orderId: o.id }, orderBy: { id: 'desc' } }) : null
+  const pay = o.status === 'confirmed' ? payStatus(o) : null
+  const link = isKot ? '' : await feedbackUrl(db, o.id, s)
+  const qr = link ? qrPath(link) : null
 
   return (
     <main className="mx-auto max-w-[340px] bg-white p-4 font-mono text-xs text-black print:max-w-none print:p-0">
@@ -32,7 +38,7 @@ export default async function PrintPage({
           {!isKot && s.shop.address && <p>{s.shop.address}</p>}
           {!isKot && s.shop.phone && <p>Ph: {s.shop.phone}</p>}
           {!isKot && s.tax.enabled && s.shop.gstin && <p>GSTIN: {s.shop.gstin}</p>}
-          <p className="mt-1 font-bold">{isKot ? 'KITCHEN ORDER TICKET' : o.invoiceNo ? `BILL ${o.invoiceNo}` : 'ESTIMATE'}</p>
+          <p className="mt-1 font-bold">{isKot ? `KITCHEN ORDER TICKET${kot ? ` ${kot.number}` : ''}` : o.invoiceNo ? `BILL ${o.invoiceNo}` : 'ESTIMATE'}</p>
         </div>
 
         <div className="border-y border-dashed border-black py-1.5">
@@ -69,21 +75,25 @@ export default async function PrintPage({
               <span>TOTAL</span>
               <span>{rupees(o.total)}</span>
             </div>
-            {o.payments.length > 0 && (
+            {received(o).length > 0 && (
               <div className="pt-1 text-[11px]">
-                {o.payments.map((p, idx) => (
+                {received(o).map((p, idx) => (
                   <div key={idx} className="flex justify-between">
-                    <span className="uppercase">{p.method}</span>
+                    <span>Paid by {payLabel(s.payments, p.method)}</span>
                     <span>{money(p.amount)}</span>
                   </div>
                 ))}
               </div>
             )}
+            {o.due > 0 && <div className="flex justify-between font-bold"><span>TO BE PAID</span><span>{rupees(o.due)}</span></div>}
+            {pay && <p className="pt-1 text-center text-sm font-bold">{{ paid: 'PAID', partial: 'PARTIALLY PAID', unpaid: 'PAYMENT PENDING', refunded: 'REFUNDED' }[pay]}</p>}
           </div>
         )}
 
         {o.note && <p className="border-t border-dashed border-black pt-1">Note: {o.note}</p>}
-        {!isKot && <p className="pt-2 text-center text-[11px]">Thank you!</p>}
+        {!isKot && o.quote && <p className="pt-2 text-center">&ldquo;{o.quote}&rdquo;</p>}
+        {qr && <div className="pt-2 text-center text-[11px]"><p>{s.feedback.caption}</p><svg viewBox={`0 0 ${qr.size} ${qr.size}`} className="mx-auto my-1 size-28" shapeRendering="crispEdges" role="img" aria-label="Feedback QR code"><path d={qr.d} /></svg></div>}
+        {!isKot && s.receipt.footer && <p className="pt-1 text-center text-[11px] whitespace-pre-line">{s.receipt.footer}</p>}
       </div>
     </main>
   )

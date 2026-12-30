@@ -9,5 +9,5 @@ export default async function Page() {
   await guard('settings')
   if (isCloudView()) redirect('/')
   const { kot, receipt } = await pageSettings()
-  return <Printers tickets={{ kot: { showPrices: kot.showPrices, showCustomer: kot.showCustomer }, receipt: { autoPrint: receipt.autoPrint, showLogo: receipt.showLogo } }} />
+  return <Printers tickets={{ kot: { showCustomer: kot.showCustomer }, receipt: { autoPrint: receipt.autoPrint, showLogo: receipt.showLogo } }} />
 }

@@ -126,8 +126,9 @@ export function Dashboard({ first, cloud }: { first: OutputOf<'dashboard.get'>; 
             <CardTitle title="Least sold" hint={now}><Link href="/reports#slow" className="text-sm font-bold underline">All</Link></CardTitle>
             {!d.now.bills ? <p className="text-sm text-muted-foreground">Nothing sold yet.</p> : <ul className="num space-y-2 text-sm">{d.least.map((p) => <li key={p.name} className="flex justify-between gap-3"><span className="truncate font-semibold">{p.name}</span><span className="text-muted-foreground">{p.qty} sold</span></li>)}</ul>}
           </Card>
+          {d.due.count > 0 && <Card><CardTitle title="Pending payments" hint={`${d.due.count} ${d.due.count === 1 ? 'bill' : 'bills'}, ${rupees(d.due.total)} still to come in`} /><Link href="/payments" className={buttonVariants({ variant: 'outline', size: 'sm' })}>Collect</Link></Card>}
           {d.unpaid.count > 0 && (
-            <Card><CardTitle title="Unpaid orders" hint={`${d.unpaid.count} worth ${rupees(d.unpaid.total)}`} /><Link href="/orders?status=unpaid" className={buttonVariants({ variant: 'outline', size: 'sm' })}>Show them</Link></Card>
+            <Card><CardTitle title="Orders not billed yet" hint={`${d.unpaid.count} worth ${rupees(d.unpaid.total)}`} /><Link href="/orders?status=unpaid" className={buttonVariants({ variant: 'outline', size: 'sm' })}>Show them</Link></Card>
           )}
           <Card>
             <CardTitle title="Stock running low"><Link href="/inventory" className="text-sm font-bold underline">Inventory</Link></CardTitle>
@@ -176,7 +177,7 @@ function Ratings({ f, span }: { f: OutputOf<'dashboard.get'>['feedback']; span: 
   const most = Math.max(1, ...f.spread.map((s) => s.count))
   return (
     <Card>
-      <CardTitle title="Customer ratings" hint={span}><Link href="/reports#feedback" className="text-sm font-bold underline">All</Link></CardTitle>
+      <CardTitle title="Customer ratings" hint={span}><Link href="/feedback" className="text-sm font-bold underline">All</Link></CardTitle>
       {!f.count ? <p className="text-sm text-muted-foreground">No ratings yet. Customers scan the QR code on their bill. <Link href="/settings#feedback" className="font-semibold underline">Set it up</Link></p> : (
         <>
           <div className="flex items-end gap-3">

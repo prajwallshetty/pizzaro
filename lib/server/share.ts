@@ -2,7 +2,8 @@ import { createHash, randomBytes } from 'node:crypto'
 import { AppError } from '../errors'
 import type { Settings } from '../settings'
 import { formatWhen } from '../time'
-import { payLabel } from '../types'
+import { payLabel, received } from '../types'
+import { publicAddress } from './address'
 import { fillMessage, plainAmount, waLink, waNumber } from '../whatsapp'
 import { audit, getSettings, inTx, type Actor, type DB, type Tx } from './db'
 import { getOrder } from './orders'
@@ -11,10 +12,10 @@ const sha = (t: string) => createHash('sha256').update(t).digest('hex')
 
 /** A new secret address for one bill: 32 random bytes, and nothing about the customer or the bill in it. */
 export async function makeLink(tx: Tx, orderId: number, s: Settings, now: number): Promise<string> {
-  if (!s.whatsapp.publicUrl) return ''
+  if (!publicAddress(s)) return ''
   const token = randomBytes(32).toString('base64url')
   await tx.invoiceLink.create({ data: { tokenHash: sha(token), orderId, createdAt: new Date(now), expiresAt: s.whatsapp.linkDays ? new Date(now + s.whatsapp.linkDays * 86_400_000) : null } })
-  return `${s.whatsapp.publicUrl}/i/${token}`
+  return `${publicAddress(s)}/i/${token}`
 }
 
 /** The bill behind an address, or null when it is wrong, too old or withdrawn. All three look the same to the visitor. */
@@ -40,7 +41,7 @@ export const prepareShare = (db: DB, x: { orderId: number; mobile: string; name:
     const link = s.whatsapp.template.includes('{invoice_link}') ? await makeLink(tx, o.id, s, now) : ''
     const message = fillMessage(s.whatsapp.template, {
       customer_name: (x.name || o.customerName).split(' ')[0], invoice_number: o.invoiceNo, total_amount: plainAmount(o.total), shop_name: (o.shop ?? s.shop).name, quote: o.quote, invoice_link: link,
-      payment_method: [...new Set(o.payments.map((p) => payLabel(s.payments, p.method)))].join(' and ') || 'Free',
+      payment_method: [...new Set([...received(o).map((p) => payLabel(s.payments, p.method)), ...(o.due ? ['Payment pending'] : [])])].join(' and ') || 'Free',
     })
     // The link is a key to the bill, so the record keeps the message without it.
     await tx.share.create({ data: { orderId: o.id, customerId: o.customer?.id, mobile: number, withLink: !!link, message: link ? message.replaceAll(link, '[link to the bill]') : message, userName: who.name, at: new Date(now) } })

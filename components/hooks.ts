@@ -54,10 +54,11 @@ export function useSubmit() {
       const r = await work()
       printSoon()
       router.refresh() // pages kept for going back to may now be out of date
-      if (done) toast.success(done)
+      // One short line at a time: a new one takes the place of the last.
+      if (done) toast.success(done, { id: 'done', duration: 1800 })
       return r
     } catch (e) {
-      toast.error((e as Error).message)
+      toast.error((e as Error).message, { id: 'error' })
     } finally {
       running.current = false
       setBusy(false)

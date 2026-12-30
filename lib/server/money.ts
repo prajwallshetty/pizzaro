@@ -26,6 +26,8 @@ export type PaymentInput = {
   employeeId?: number | null
   purchaseId?: number | null
   payslipId?: number | null
+  /** The bill this money is for, already locked. Without it, a customer's oldest open bills are settled first. */
+  bill?: { id: number; invoiceNo: string | null; due: number }
   note: string
 }
 const WHAT: Record<PartyKind, string> = { supplier: 'Paid to', customer: 'Received from', salary: 'Salary paid to', advance: 'Advance to', settlement: 'Bank received' }
@@ -44,6 +46,7 @@ export async function savePayment(tx: Tx, x: PaymentInput, who: Actor, now: numb
   const charges = x.charges ?? 0
   const ids = { customerId: x.customerId ?? null, supplierId: x.supplierId ?? null, employeeId: x.employeeId ?? null }
   const name =
+    (x.bill && `bill ${x.bill.invoiceNo}`) ||
     (x.kind === 'customer' && (await tx.customer.findUnique({ where: { id: ids.customerId ?? 0 } }))?.name) ||
     (x.kind === 'supplier' && ((await tx.supplier.findUnique({ where: { id: ids.supplierId ?? 0 } }))?.name || (x.purchaseId && 'a supplier'))) ||
     ((x.kind === 'salary' || x.kind === 'advance') && (await tx.employee.findUnique({ where: { id: ids.employeeId ?? 0 } }))?.name) ||
@@ -51,10 +54,13 @@ export async function savePayment(tx: Tx, x: PaymentInput, who: Actor, now: numb
   if (!name) throw new AppError(400, 'WHO', 'Choose who the money is from or for.')
 
   // One at a time per person, so two screens cannot both collect the same debt.
-  if (x.kind !== 'settlement') await tx.$executeRaw`SELECT pg_advisory_xact_lock(740193, ${ids.customerId ?? ids.supplierId ?? ids.employeeId ?? 0}::int)`
+  if (x.kind !== 'settlement' && !x.bill) await tx.$executeRaw`SELECT pg_advisory_xact_lock(740193, ${ids.customerId ?? ids.supplierId ?? ids.employeeId ?? 0}::int)`
+  let bills: { id: number; due: number }[] = x.bill ? [x.bill] : []
   if (x.kind === 'customer') {
-    const due = await owed(tx, 'receivable', { customerId: ids.customerId })
-    if (x.amount > due) throw new AppError(409, 'TOO_MUCH', due > 0 ? `${name} only owes ${rupees(due)}.` : `${name} does not owe anything.`)
+    // Locked, so the same bill cannot be paid on its own page at the same moment.
+    if (!x.bill) bills = await tx.$queryRaw<{ id: number; due: number }[]>`SELECT id, due FROM "Order" WHERE "customerId" = ${ids.customerId} AND due > 0 ORDER BY id FOR UPDATE`
+    const due = x.bill ? x.bill.due : await owed(tx, 'receivable', { customerId: ids.customerId })
+    if (x.amount > due) throw new AppError(409, 'TOO_MUCH', x.bill ? (due > 0 ? `Only ${rupees(due)} of this bill is still open.` : 'This bill is already paid in full.') : due > 0 ? `${name} only owes ${rupees(due)}.` : `${name} does not owe anything.`)
   }
   if (x.kind === 'salary') {
     const slip = await tx.payslip.findUnique({ where: { id: x.payslipId ?? 0 }, include: { payments: { where: { voidedAt: null } } } })
@@ -66,6 +72,14 @@ export async function savePayment(tx: Tx, x: PaymentInput, who: Actor, now: numb
   const p = await tx.partyPayment.create({
     data: { ...ids, clientRef: x.clientRef, kind: x.kind, businessDate: date, amount: x.amount, charges, method: x.method, purchaseId: x.purchaseId, payslipId: x.payslipId, shiftId: shift?.id, note: x.note, userName: who.name, at: new Date(now) },
   })
+  let left = x.amount
+  for (const b of bills) {
+    const amount = Math.min(left, b.due)
+    if (!amount) break
+    left -= amount
+    await tx.duePaid.create({ data: { paymentId: p.id, orderId: b.id, amount } })
+    await tx.order.update({ where: { id: b.id }, data: { due: { decrement: amount } } })
+  }
   const out = { account: paidFrom(x.method), amount: -x.amount }
   const sides: Record<PartyKind, Side[]> = {
     supplier: [{ account: 'payable', amount: x.amount, supplierId: ids.supplierId }, out],
@@ -76,7 +90,7 @@ export async function savePayment(tx: Tx, x: PaymentInput, who: Actor, now: numb
   }
   const memo = `${WHAT[x.kind]} ${name}${x.note && `: ${x.note}`}`
   await post(tx, { date, kind: 'payment', source: `pay:${p.id}`, memo, user: who.name, at: now, sides: sides[x.kind] })
-  await audit(tx, who, `pay.${x.kind}`, `${memo} ${rupees(x.amount)}`)
+  await audit(tx, who, `pay.${x.kind}`, `${memo} ${rupees(x.amount)}`, { orderId: x.bill?.id })
   return p
 }
 
@@ -93,15 +107,31 @@ export const addPayment = (db: DB, x: PaymentInput, who: Actor, now = Date.now()
 
 export const voidPayment = (db: DB, id: number, who: Actor, now = Date.now()) =>
   inTx(db, async (tx) => {
+    // Bills first and then the payment, in the same order as everywhere else.
+    await tx.$queryRaw`SELECT id FROM "Order" WHERE id IN (SELECT "orderId" FROM "DuePaid" WHERE "paymentId" = ${id}) ORDER BY id FOR UPDATE`
     await tx.$queryRaw`SELECT id FROM "PartyPayment" WHERE id = ${id} FOR UPDATE`
-    const p = await tx.partyPayment.findUnique({ where: { id }, include: { shift: true } })
+    const p = await tx.partyPayment.findUnique({ where: { id }, include: { shift: true, bills: { include: { order: true } } } })
     if (!p || p.voidedAt) throw new AppError(404, 'NOT_FOUND', 'Payment not found.')
     if (p.shift?.closedAt) throw new AppError(409, 'SHIFT_CLOSED', 'This went through a shift that is closed. Record the money coming back instead.')
+    const back = p.bills.find((b) => b.order.refunded)
+    if (back) throw new AppError(409, 'REFUNDED', `Bill ${back.order.invoiceNo} was refunded, so this payment has to stay.`)
     await tx.partyPayment.update({ where: { id }, data: { voidedAt: new Date(now) } })
+    for (const b of p.bills) await tx.order.update({ where: { id: b.orderId }, data: { due: { increment: b.amount } } })
     const s = await getSettings(tx)
     await reverse(tx, { source: `pay:${id}` }, { date: businessDate(now, s.numbering.dayStartHour), memo: `Payment ${id} removed`, user: who.name })
-    await audit(tx, who, 'pay.void', `Payment of ${rupees(p.amount)} removed`)
+    await audit(tx, who, 'pay.void', `Payment of ${rupees(p.amount)} removed`, { orderId: p.bills[0]?.orderId })
   })
+
+/** A bill is cancelled: what was collected for it later goes back too. */
+export async function undoCollections(tx: Tx, orderId: number, x: { date: string; user: string; now: number }) {
+  const paid = await tx.partyPayment.findMany({ where: { voidedAt: null, bills: { some: { orderId } } }, include: { bills: true, shift: true } })
+  if (paid.some((p) => p.shift?.closedAt || p.amount !== p.bills.find((b) => b.orderId === orderId)!.amount))
+    throw new AppError(409, 'USE_REFUND', 'This bill was paid together with others. Refund it instead.')
+  for (const p of paid) {
+    await tx.partyPayment.update({ where: { id: p.id }, data: { voidedAt: new Date(x.now) } })
+    await reverse(tx, { source: `pay:${p.id}` }, { date: x.date, memo: `Payment ${p.id} given back, bill cancelled`, user: x.user })
+  }
+}
 
 export type PurchaseWithPayment = PurchaseInput & { paid: number; method: string; fromDrawer: boolean }
 
@@ -183,9 +213,9 @@ export const settleRecurring = (db: DB, x: { id: number; due: string; paid: bool
   })
 
 export async function paymentsList(db: Tx, f: { kind?: PartyKind; customerId?: number; supplierId?: number; employeeId?: number }, take = 50) {
-  const rows = await db.partyPayment.findMany({ where: { ...f, voidedAt: null }, include: { customer: true, supplier: true, employee: true, shift: true }, orderBy: { id: 'desc' }, take })
+  const rows = await db.partyPayment.findMany({ where: { ...f, voidedAt: null }, include: { customer: true, supplier: true, employee: true, shift: true, bills: { include: { order: { select: { invoiceNo: true } } } } }, orderBy: { id: 'desc' }, take })
   return rows.map((p) => ({
-    id: p.id, kind: p.kind as PartyKind, date: p.businessDate, name: p.customer?.name ?? p.supplier?.name ?? p.employee?.name ?? '', amount: p.amount, charges: p.charges, method: p.method,
+    id: p.id, kind: p.kind as PartyKind, date: p.businessDate, name: p.customer?.name ?? p.supplier?.name ?? p.employee?.name ?? '', bills: p.bills.map((b) => b.order.invoiceNo).join(', '), amount: p.amount, charges: p.charges, method: p.method,
     fromDrawer: !!p.shiftId, note: p.note, user: p.userName, when: formatWhen(p.at), canVoid: !p.shift?.closedAt,
   }))
 }

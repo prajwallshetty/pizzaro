@@ -30,7 +30,18 @@ it('keeps bills, settings and people from the first version', async () => {
     INSERT INTO "Payment" ("orderId", "shiftId", method, amount, ref) VALUES (1, 1, 'cash', 10000, '');
     UPDATE "Order" SET status = 'confirmed', "invoiceNo" = 'PZ/26-27/000001', "invoiceDate" = '2026-12-29', "confirmedAt" = now(), "shiftId" = 1 WHERE id = 1;
   `)
-  for (const d of steps.slice(1)) await run(d)
+  const latest = steps.findIndex((d) => d.endsWith('_operations'))
+  for (const d of steps.slice(1, latest)) await run(d)
+  // Two bills on account from before bills knew what is open on them, and one payment towards the first and a bit of the second.
+  await c.query(`
+    INSERT INTO "Customer" (id, name, mobile) VALUES (1, 'Ravi', '9000000001');
+    INSERT INTO "Order" (id, "clientRef", "payloadHash", "discountKind", "orderNo", "orderSeq", "businessDate", type, status, subtotal, discount, taxable, cgst, sgst, "roundOff", total, "gstInclusive", "taxGroups", "userId", "userName", "customerId")
+      SELECT n, 'c' || n, 'h', 'none', '00' || n, n, '2026-12-30', 'takeaway', 'held', 10000, 0, 10000, 0, 0, 0, 10000, false, '[]', 1, 'Asha', 1 FROM generate_series(2, 3) n;
+    INSERT INTO "Payment" ("orderId", "shiftId", method, amount, ref) VALUES (2, 1, 'cash', 4000, ''), (2, 1, 'credit', 6000, ''), (3, 1, 'credit', 10000, '');
+    UPDATE "Order" SET status = 'confirmed', "invoiceNo" = 'PZ/26-27/00000' || id, "invoiceDate" = '2026-12-30', "confirmedAt" = now(), "shiftId" = 1 WHERE id IN (2, 3);
+    INSERT INTO "PartyPayment" ("clientRef", kind, "businessDate", amount, method, "customerId", "shiftId", "userName") VALUES ('p1', 'customer', '2026-12-30', 7500, 'cash', 1, 1, 'Asha');
+  `)
+  for (const d of steps.slice(latest)) await run(d)
   await c.end()
   const db = connect(url)
   expect(await db.user.findFirst()).toMatchObject({ role: 'super_admin' })
@@ -40,5 +51,7 @@ it('keeps bills, settings and people from the first version', async () => {
   expect(await getOrder(db, 1)).toMatchObject({ status: 'confirmed', invoiceNo: 'PZ/26-27/000001', payments: [{ method: 'cash', amount: 10000 }] })
   // Its ingredients were already taken in the old version, so a refund may put them back.
   expect(await db.orderItem.findFirst()).toMatchObject({ stockQty: 1, freeValue: 0 })
+  expect((await db.order.findMany({ orderBy: { id: 'asc' }, select: { due: true } })).map((o) => o.due)).toEqual([0, 0, 8500])
+  expect((await db.duePaid.findMany({ orderBy: { orderId: 'asc' } })).map((d) => [d.orderId, d.amount])).toEqual([[2, 6000], [3, 1500]])
   await db.$disconnect()
 })

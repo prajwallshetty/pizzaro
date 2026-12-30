@@ -14,7 +14,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     <html lang="en">
       <body>
         {children}
-        <Toaster theme="light" position="top-center" richColors toastOptions={{ style: { fontFamily: "inherit", fontSize: "0.95rem" } }} />
+        <Toaster theme="light" position="top-center" visibleToasts={1} richColors toastOptions={{ style: { fontFamily: "inherit", fontSize: "0.95rem" } }} />
       </body>
     </html>
   )

@@ -57,7 +57,8 @@ Environment variables, or lines in a `.env` file in this folder. [.env.example](
 | `F8` | Send to the kitchen before payment (dine-in) |
 | `F9` | Pay; then `1` cash, `2` UPI, `3` card and so on, `Enter` to confirm |
 
-- **Takeaway**: add items, pay, done. The KOT prints when the bill is confirmed.
+- **Takeaway**: add items, pay, done. Confirming the bill prints the customer's invoice and the KOT, each on its own printer. The KOT shows no prices and nothing about the customer's payment.
+- **Pay now or Pay later**: with *Pay later* the bill is made and both tickets print just the same, and the invoice says PAYMENT PENDING. A part can be paid at once. No customer is needed.
 - **Dine-in**: send to the kitchen, add or change items later, pay at the end. Only the changes print, as a CHANGE ticket.
 - **Join**: open one order, then *Unpaid orders*, *Join*, to pay two tables as one bill.
 - **Coupons** are typed in under *Discount*. **Complimentary** items are made and served but cost nothing.
@@ -93,13 +94,25 @@ For the link, set *Address customers can reach* under Settings, *WhatsApp*. It m
 
 The message, the country code and the expiry are set in the same place.
 
-**Feedback QR code**: every bill ends with a code. The customer scans it, gives stars for the visit, the food and the service, and may add a comment. No app and no sign-in. A bill can be rated once, within 30 days, and nobody can change or delete a rating. The dashboard shows the averages and the latest comments; all of them are under Reports, *Customer ratings*. The code uses the same *Address customers can reach*. **Until you set one, bills print without the code**, because a phone could not open it. Settings, *Feedback* has the switch and the text.
+**Feedback QR code**: every bill ends with a code. The customer scans it, gives stars for the visit, the food and the service, and may add a comment. No app and no sign-in. A bill can be rated once, within 30 days, and nobody can change or delete a rating. The dashboard shows the averages and the latest comments; all of them are on the *Feedback* page, where someone can be given the follow-up and a complaint marked as resolved. A low rating shows up under the bell as important. The code uses the same *Address customers can reach*. On Vercel the address of your deployment is used when you set none. **Without any address, bills print without the code**, because a phone could not open it. Settings, *Feedback* has the switch and the text.
 
 **Logo**: bills carry the PIZZARO logo. Upload another under Settings, *Business*, or switch it off under *Tickets*.
 
 **Quotes**: each bill gets a random line from the *Quotes* page at the bottom, never the same twice in a row. The cashier can choose one while taking payment. A bill keeps its quote forever.
 
-**Pay later**: switch it on under Settings, *Payments*. It needs a saved customer, and what they owe is under Customers and Accounts.
+**Pending payments** lists every bill that is still open: what was paid, what is left, for whom. *Collect* takes all or part of it, in one or several methods, records who took it, and can print a payment receipt. A payment entered by mistake can be removed by someone who may remove expenses. The day report shows what is still to be paid.
+
+## Notifications
+
+The bell in the menu is the only place for things that need attention: printers, tickets that did not print, old open bills, low stock, feedback, attendance, cash differences. Each problem is listed once and settles by itself when it is gone. Everyone can choose what they are told about, and archive what they have seen.
+
+## What products earn
+
+1. Under *Inventory*, give each ingredient the way you buy it and its price. Purchases keep the price up to date afterwards.
+2. Under *Recipes*, say how much goes into each product, in any fitting unit, with a wastage percentage.
+3. Under *Profitability*, *Product costs*, add packaging and other costs per piece.
+
+**Contribution** is the price without GST minus these costs. It is not profit: rent, salaries and other running costs come off it, and are shown apart. Every bill keeps the costs of its day, so later price changes never alter old figures. Sales from before a recipe existed are listed apart, because their cost is not known.
 
 ## Accounts
 

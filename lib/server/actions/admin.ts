@@ -135,7 +135,7 @@ export const admin = {
     await audit(db, user, 'device.revoke', `Print computer ${input.id} removed`)
   }),
   /** The few ticket settings that sit next to the printers. */
-  'printing.save': command('settings', z.object({ kot: settingsSchema.shape.kot.pick({ showPrices: true, showCustomer: true }).partial().default({}), receipt: settingsSchema.shape.receipt.pick({ autoPrint: true, showLogo: true }).partial().default({}) }), async ({ db, input, user }) =>
+  'printing.save': command('settings', z.object({ kot: settingsSchema.shape.kot.pick({ showCustomer: true }).partial().default({}), receipt: settingsSchema.shape.receipt.pick({ autoPrint: true, showLogo: true }).partial().default({}) }), async ({ db, input, user }) =>
     inTx(db, async (tx) => {
       const s = await getSettings(tx)
       await saveSettings(tx, { kot: { ...s.kot, ...input.kot }, receipt: { ...s.receipt, ...input.receipt } })

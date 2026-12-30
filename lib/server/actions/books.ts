@@ -99,4 +99,4 @@ export const books = {
 
 /** Bills that were left to be paid later, newest first, for the people who still owe. */
 const unpaidBills = async (db: Tx) =>
-  (await db.order.findMany({ where: { status: 'confirmed', payments: { some: { method: 'credit' } } }, include: { payments: { where: { method: 'credit' } } }, orderBy: { id: 'desc' }, take: 200 })).map((o) => ({ id: o.id, invoiceNo: o.invoiceNo!, date: o.invoiceDate!, customerId: o.customerId, amount: o.payments.reduce((a, p) => a + p.amount, 0) }))
+  (await db.order.findMany({ where: { status: 'confirmed', due: { gt: 0 } }, orderBy: { id: 'desc' }, take: 200 })).map((o) => ({ id: o.id, invoiceNo: o.invoiceNo!, date: o.invoiceDate!, customerId: o.customerId, amount: o.due }))

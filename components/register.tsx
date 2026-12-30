@@ -182,6 +182,7 @@ function DayDialog({ date, onClose }: { date: string; onClose: () => void }) {
           {list('Order types', d.types.map((c) => [`${c.name}, ${c.count} bills`, money(c.amount)]))}
           {list('Expenses', d.expenses.map((e) => [e.category, money(e.amount)]))}
           {list('Other money', (d.parties ?? []).map((p) => [p.label, money(p.amount)]))}
+          {d.outstanding && list('Still to be paid', [[`From this day, ${d.outstanding.today.count}`, money(d.outstanding.today.amount)], [`All open bills, ${d.outstanding.all.count}`, money(d.outstanding.all.amount)], ...d.outstanding.collected.map((c): [string, string] => [`Collected, ${label(c.method)}`, money(c.amount)])])}
           {list('Cancelled and given away', [[`Cancelled, ${d.cancelled.count}`, money(d.cancelled.amount)], ['Complimentary, worth', money(d.free)]])}
           {list('Shifts', d.shifts.map((s) => [`${s.opened} to ${s.closed ?? 'open'}, ${s.by}`, s.counted === null ? 'Not counted' : `${money(s.counted)} of ${money(s.expected)}`]))}
         </div>

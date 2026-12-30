@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { AppError } from '../../errors'
 import { can } from '../../perms'
 import { formatWhen } from '../../time'
-import type { KotLine } from '../../types'
+import { ORDER_STEPS, type KotLine } from '../../types'
 import { approver, confirmOwnPin, type SessionUser } from '../auth'
 import { audit, inTx, type DB } from '../db'
 import { acknowledgeJob, jobsForOrder, printStatus, requestPrint, retryJob } from '../jobs'
@@ -77,10 +77,10 @@ export const sales = {
   'orders.shares': query('pos', byId, async ({ db, input }) => ({ shares: await sharesOf(db, { orderId: input.id }), links: await db.invoiceLink.count({ where: { orderId: input.id, revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] } }) })),
   'orders.print': command(
     'pos',
-    z.discriminatedUnion('kind', [z.object({ kind: z.literal('receipt'), orderId: id }), z.object({ kind: z.literal('cancel'), orderId: id }), z.object({ kind: z.literal('kot'), orderId: id, kotId: id.optional() }), z.object({ kind: z.literal('refund'), orderId: id, refundId: id })]),
+    z.discriminatedUnion('kind', [z.object({ kind: z.literal('receipt'), orderId: id }), z.object({ kind: z.literal('cancel'), orderId: id }), z.object({ kind: z.literal('kot'), orderId: id, kotId: id.optional() }), z.object({ kind: z.literal('refund'), orderId: id, refundId: id }), z.object({ kind: z.literal('payment'), orderId: id, ref: z.string().regex(/^[0-9a-f]{32}$/) })]),
     async ({ db, input: { orderId, ...what }, user }) => {
       const result = await requestPrint(db, orderId, what)
-      if (result === 'queued') await audit(db, user, 'print', `${{ receipt: 'Customer bill', cancel: 'Cancellation slip', kot: 'KOT', refund: 'Refund receipt' }[what.kind]} printed by hand`, { orderId })
+      if (result === 'queued') await audit(db, user, 'print', `${{ receipt: 'Customer bill', cancel: 'Cancellation slip', kot: 'KOT', refund: 'Refund receipt', payment: 'Payment receipt' }[what.kind]} printed by hand`, { orderId })
       return { result }
     },
   ),
@@ -103,7 +103,7 @@ export const sales = {
       })),
     }))
   }),
-  'kitchen.status': command('kitchen', z.object({ id, status: z.enum(['queued', 'preparing', 'ready', 'completed']) }), async ({ db, input }) => {
+  'kitchen.status': command('kitchen', z.object({ id, status: z.enum(ORDER_STEPS) }), async ({ db, input }) => {
     await db.order.updateMany({ where: { id: input.id, status: { in: ['open', 'confirmed'] } }, data: { kitchenStatus: input.status } })
   }),
 

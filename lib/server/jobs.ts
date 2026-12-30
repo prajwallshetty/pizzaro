@@ -1,9 +1,10 @@
 import { AppError } from '../errors'
 import { formatWhen } from '../time'
 import type { Proof } from '../print/queue'
-import type { JobDTO, KotLine, PrintKind } from '../types'
+import { PRINT_LABEL, type JobDTO, type KotLine, type PrintKind } from '../types'
 import type { Prisma } from './db'
 import { inTx, type DB, type Tx } from './db'
+import { notify, settle } from './notify'
 
 /*
  * The print queue lives in the database next to the bills. The web app only
@@ -21,7 +22,7 @@ import { inTx, type DB, type Tx } from './db'
 
 const MINUTE = 60_000
 /** An old kitchen ticket must not appear by surprise after a long outage. */
-const EXPIRY: Record<PrintKind, number> = { kot: 15 * MINUTE, receipt: 10 * MINUTE, refund: 10 * MINUTE, cancel: 10 * MINUTE, shift: 10 * MINUTE, day: 12 * 60 * MINUTE, test: 2 * MINUTE }
+const EXPIRY: Record<PrintKind, number> = { kot: 15 * MINUTE, receipt: 10 * MINUTE, refund: 10 * MINUTE, cancel: 10 * MINUTE, shift: 10 * MINUTE, day: 12 * 60 * MINUTE, test: 2 * MINUTE, payment: 10 * MINUTE }
 /** Wait after the 1st, 2nd... failed attempt. After the last one the job is "failed". */
 export const RETRY_DELAYS = [2000, 4000, 8000, 15000, 25000]
 /** Longer than any single print can take, so an older claim means a crash. */
@@ -89,8 +90,10 @@ export async function claimNext(db: DB, printerId: number | null, at?: Date, dev
   return rows[0] ?? null
 }
 
-export const markPrinted = (db: DB, id: number, proof: Proof = 'sent') =>
-  db.printJob.update({ where: { id }, data: { status: 'printed', error: null, printedAt: new Date(), proof } })
+export async function markPrinted(db: DB, id: number, proof: Proof = 'sent') {
+  await db.printJob.update({ where: { id }, data: { status: 'printed', error: null, printedAt: new Date(), proof } })
+  await settle(db, [`job:${id}`])
+}
 
 export async function markFailed(db: DB, job: ClaimedJob, error: string, uncertain: boolean) {
   const delay = RETRY_DELAYS[job.attempts - 1]
@@ -102,6 +105,21 @@ export async function markFailed(db: DB, job: ClaimedJob, error: string, uncerta
       dueAt: new Date(Date.now() + (delay ?? 0)),
     },
   })
+  if (uncertain || !delay) await reportJobs(db)
+}
+
+/** Tell people about tickets that did not come out. Each one is reported once, however often this runs. */
+export async function reportJobs(db: Tx) {
+  const stuck = await db.printJob.findMany({ where: { status: { in: ['failed', 'uncertain'] }, acknowledged: false, createdAt: { gt: new Date(Date.now() - 2 * 86_400_000) } }, include, orderBy: { id: 'asc' }, take: 100 })
+  for (const j of stuck)
+    await notify(db, {
+      category: 'print_failed', important: true, key: `job:${j.id}`, jobId: j.id, href: j.orderId ? `/orders?open=${j.orderId}` : '/printers',
+      title: `${j.order ? `Order ${j.order.orderNo}: ` : ''}${PRINT_LABEL[j.kind]} ${j.status === 'uncertain' ? 'may not have printed' : 'did not print'}`,
+      body: [j.printer?.name, j.error, j.status === 'uncertain' && 'Check the printer before printing again.'].filter(Boolean).join('. '),
+    })
+  const open = await db.notification.findMany({ where: { key: { startsWith: 'job:' } }, select: { key: true, jobId: true } })
+  const still = new Set((await db.printJob.findMany({ where: { id: { in: open.map((n) => n.jobId!) }, status: { in: ['failed', 'uncertain'] }, acknowledged: false }, select: { id: true } })).map((j) => j.id))
+  await settle(db, open.filter((n) => !still.has(n.jobId!)).map((n) => n.key!))
 }
 
 /** Deal with jobs left behind by a crash or a long outage. */
@@ -123,6 +141,7 @@ export async function retryJob(db: Tx, id: number): Promise<boolean> {
     UPDATE "PrintJob" SET "isReprint" = "isReprint" OR status = 'uncertain', status = 'queued', attempts = 0,
       "dueAt" = now(), "expiresAt" = now() + interval '15 minutes', acknowledged = false
     WHERE id = ${id} AND status IN ('failed', 'uncertain')`
+  if (n) await settle(db, [`job:${id}`])
   return n > 0
 }
 
@@ -132,10 +151,11 @@ export async function acknowledgeJob(db: Tx, id: number, didPrint: boolean) {
     where: { id, status: didPrint ? 'uncertain' : { in: ['failed', 'uncertain'] } },
     data: { acknowledged: true, ...(didPrint && { status: 'printed' as const, proof: 'seen' }) },
   })
+  await settle(db, [`job:${id}`])
 }
 
 /** Manual print. Pressing it repeatedly yields one copy, not many. */
-export async function requestPrint(db: DB, orderId: number, what: { kind: 'receipt' | 'cancel' } | { kind: 'kot'; kotId?: number } | { kind: 'refund'; refundId: number }) {
+export async function requestPrint(db: DB, orderId: number, what: { kind: 'receipt' | 'cancel' } | { kind: 'kot'; kotId?: number } | { kind: 'refund'; refundId: number } | { kind: 'payment'; ref: string }) {
   return inTx(db, async (tx) => {
     // Two quick clicks take turns here.
     const [order] = await tx.$queryRaw<{ status: string }[]>`SELECT status FROM "Order" WHERE id = ${orderId} FOR UPDATE`
@@ -160,9 +180,9 @@ export async function requestPrint(db: DB, orderId: number, what: { kind: 'recei
     if (what.kind === 'cancel' && order.status !== 'cancelled') throw new AppError(409, 'NOT_CANCELLED', 'This order is not cancelled.')
     const printer = await receiptPrinter(tx)
     if (!printer) throw new AppError(409, 'NO_PRINTER', 'Set up a customer bill printer in Settings first.')
-    const payload = what.kind === 'refund' ? { refundId: what.refundId } : undefined
+    const payload = what.kind === 'refund' ? { refundId: what.refundId } : what.kind === 'payment' ? { ref: what.ref } : undefined
     const jobs = (await tx.printJob.findMany({ where: { orderId, kind: what.kind }, orderBy: { id: 'desc' } })).filter(
-      (j) => what.kind !== 'refund' || (j.payload as { refundId?: number })?.refundId === what.refundId,
+      (j) => (what.kind === 'refund' ? (j.payload as { refundId?: number })?.refundId === what.refundId : what.kind === 'payment' ? (j.payload as { ref?: string })?.ref === what.ref : true),
     )
     if (jobs.some((j) => j.status === 'queued' || j.status === 'printing')) return 'already_queued'
     if (jobs[0]?.status === 'failed' || jobs[0]?.status === 'uncertain') await retryJob(tx, jobs[0].id)

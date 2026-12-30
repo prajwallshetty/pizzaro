@@ -4,6 +4,7 @@ import { businessDate, formatWhen } from '../time'
 import { checkOpen, expenseKey, ON_ACCOUNT, paidFrom, post, postCashMove, reverse } from './books'
 import { audit, getSettings, inTx, isUniqueError, type Actor, type DB, type Prisma, type Tx } from './db'
 import { enqueue, receiptPrinter } from './jobs'
+import { notify } from './notify'
 
 export type ShiftSummary = {
   bills: number
@@ -27,7 +28,7 @@ export async function shiftSummary(db: Tx, shift: { id: number; openingCash: num
   const paid = { shiftId: shift.id, order: { status: 'confirmed' as const } }
   const bills = await db.order.aggregate({ where: { shiftId: shift.id, status: 'confirmed' }, _count: true, _sum: { total: true } })
   const payments = await db.payment.groupBy({ by: ['method'], where: paid, _sum: { amount: true } })
-  const refunds = await db.refund.groupBy({ by: ['method'], where: { shiftId: shift.id }, _sum: { amount: true } })
+  const refunds = await refundsBy(db, { shiftId: shift.id })
   const cancelled = await db.order.aggregate({ where: { shiftId: shift.id, status: 'cancelled' }, _count: true, _sum: { total: true } })
   const moves = await db.cashMove.findMany({ where: { shiftId: shift.id } })
   const expenses = await db.expense.aggregate({ where: { shiftId: shift.id, voidedAt: null }, _sum: { amount: true } })
@@ -38,7 +39,7 @@ export async function shiftSummary(db: Tx, shift: { id: number; openingCash: num
   const by = (rows: { method: string; _sum: { amount: number | null } }[]) =>
     [...new Set([...methods.filter((m) => m.active).map((m) => m.id), ...rows.map((r) => r.method)])].map((method) => ({ method, amount: rows.find((r) => r.method === method)?._sum.amount ?? 0 }))
   const p = by(payments)
-  const r = by(refunds)
+  const r = by(refunds.map((x) => ({ method: x.method, _sum: { amount: x.amount } })))
   const cash = (rows: { method: string; amount: number }[]) => rows.find((x) => x.method === 'cash')?.amount ?? 0
   const cashIn = moves.filter((m) => m.amount > 0).reduce((a, m) => a + m.amount, 0)
   const withdrawn = -moves.filter((m) => m.withdrawal).reduce((a, m) => a + m.amount, 0)
@@ -49,6 +50,15 @@ export async function shiftSummary(db: Tx, shift: { id: number; openingCash: num
     cancelled: { count: cancelled._count, amount: cancelled._sum.total ?? 0 }, cashIn, cashOut, withdrawn, cashExpenses, duesIn, partiesOut,
     expectedCash: shift.openingCash + cash(p) + cashIn - cashOut - withdrawn - cashExpenses - cash(r) + duesIn - partiesOut,
   }
+}
+
+/** What went back to customers, by method. The part that only lowered what they owed counts as "pay later". */
+export async function refundsBy(db: Tx, where: Prisma.RefundWhereInput): Promise<{ method: string; amount: number }[]> {
+  const rows = await db.refund.groupBy({ by: ['method'], where, _sum: { amount: true, offDue: true } })
+  const out = new Map<string, number>()
+  const add = (method: string, amount: number) => amount && out.set(method, (out.get(method) ?? 0) + amount)
+  for (const r of rows) (add(r.method, (r._sum.amount ?? 0) - (r._sum.offDue ?? 0)), add(ON_ACCOUNT, r._sum.offDue ?? 0))
+  return [...out].map(([method, amount]) => ({ method, amount }))
 }
 
 export async function currentShift(db: Tx) {
@@ -112,6 +122,8 @@ export const closeShift = (db: DB, countedCash: number, note: string, who: Actor
       sides: [{ account: 'cash', amount: diff }, { account: 'cash_diff', amount: -diff }],
     })
     await audit(tx, who, 'shift.close', `Register closed, counted ${rupees(countedCash)}, ${diff === 0 ? 'no difference' : `${rupees(Math.abs(diff))} ${diff < 0 ? 'short' : 'over'}`}`)
+    if (diff)
+      await notify(tx, { category: 'cash', important: true, key: `cash:${shift.id}`, href: '/register', title: `Cash is ${rupees(Math.abs(diff))} ${diff < 0 ? 'short' : 'over'}`, body: `${who.name} counted ${rupees(countedCash)}, ${rupees(summary.expectedCash)} was expected.${note && ` ${note}`}` })
     const printer = await receiptPrinter(tx)
     if (printer) await enqueue(tx, { kind: 'shift', printerId: printer.id, payload: { shiftId: shift.id }, dedupeKey: `shift:${shift.id}` })
     return shift.id

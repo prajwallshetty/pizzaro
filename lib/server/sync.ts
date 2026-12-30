@@ -111,7 +111,7 @@ export async function pullFeedback(localUrl: string, cloudUrl: string): Promise<
     if (!rows.length) return 0
     local = await connect(localUrl)
     const { rowCount } = await local.query(
-      `INSERT INTO "Feedback" (id, overall, food, service, comment, at) SELECT f.id, f.overall, f.food, f.service, f.comment, f.at
+      `INSERT INTO "Feedback" (id, overall, food, service, comment, name, mobile, at) SELECT f.id, f.overall, f.food, f.service, f.comment, COALESCE(f.name, ''), COALESCE(f.mobile, ''), f.at
        FROM json_populate_recordset(null::"Feedback", $1::json) f JOIN "Order" o ON o.id = f.id ON CONFLICT (id) DO NOTHING`,
       [`[${rows.map((r) => r.json).join(',')}]`],
     )

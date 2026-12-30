@@ -7,7 +7,7 @@ import { BASIS_LABEL, hours } from '../attendance'
 import { inWords, money, pct } from '../pricing'
 import { qrPath } from '../print/qr'
 import type { Settings } from '../settings'
-import { payLabel, TYPE_LABEL, type OrderDTO, type ShopInfo } from '../types'
+import { payLabel, payStatus, received, TYPE_LABEL, type OrderDTO, type ShopInfo } from '../types'
 import type { Column, Report } from './reports'
 import type { SlipDetail } from './staffing'
 
@@ -149,7 +149,11 @@ export async function invoicePdf(o: OrderDTO, s: Settings, open = false, feedbac
     ly += 6
   }
   ly = say(d, `In words: ${inWords(o.total)}`, M, ly, { width: 260, size: 8.5 }) + 4
-  ly = say(d, `Paid by ${o.payments.map((p) => `${payLabel(s.payments, p.method)} ${money(p.amount)}`).join(', ') || 'no payment'}`, M, ly, { width: 260, size: 8.5 }) + 4
+  const pay = o.status === 'confirmed' ? payStatus(o) : null
+  if (pay) ly = say(d, { paid: 'PAID', partial: 'PARTIALLY PAID', unpaid: 'PAYMENT PENDING', refunded: 'REFUNDED' }[pay], M, ly, { width: 260, size: 10, b: true }) + 2
+  const got = received(o)
+  if (got.length) ly = say(d, `Paid by ${got.map((p) => `${payLabel(s.payments, p.method)} ${money(p.amount)}`).join(', ')}`, M, ly, { width: 260, size: 8.5 }) + 4
+  if (pay && o.due) ly = say(d, `Still to be paid: ₹${money(o.due)}`, M, ly, { width: 260, size: 8.5, b: true }) + 4
   for (const r of o.refunds) ly = say(d, `Refunded ${money(r.amount)} on ${r.when}, credit note ${r.number}`, M, ly, { width: 260, size: 8.5 }) + 3
 
   y = Math.max(y, ly) + 22

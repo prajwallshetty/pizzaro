@@ -1,6 +1,6 @@
 'use client'
 import {
-  Banknote, BookOpenText, CalendarCheck, ChartColumn, ChefHat, ClipboardList, LayoutGrid, LogOut, Menu as MenuIcon, Package, Plus, Printer, Quote, ReceiptIndianRupee, ScanLine, Settings, UserCog, Users, UtensilsCrossed, KeyRound, CloudOff,
+  Banknote, BookOpenText, CalendarCheck, CalendarClock, ChartColumn, ChefHat, ClipboardList, LayoutGrid, LogOut, Menu as MenuIcon, Package, Plus, Printer, Quote, Percent, ReceiptIndianRupee, ScanLine, Settings, Star, UserCog, Users, UtensilsCrossed, KeyRound, CloudOff,
 } from 'lucide-react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
@@ -13,7 +13,8 @@ import { cn } from '@/lib/utils'
 import { useAction, useSubmit } from './hooks'
 import { InstallButton } from './install'
 import { QzStation } from './qz'
-import { PrintAlerts, PrintStatusProvider, usePrintStatus } from './print-status'
+import { NotificationBell, Notifications } from './notifications'
+import { PrintStatusProvider, usePrintStatus } from './print-status'
 import { Button } from './ui/button'
 import { Dialog } from './ui/dialog'
 import { Field, Input } from './ui/form'
@@ -23,6 +24,7 @@ const NAV: { href: string; label: string; icon: typeof Plus; perm: Perm }[] = [
   { href: '/', label: 'Dashboard', icon: LayoutGrid, perm: 'dashboard' },
   { href: '/pos', label: 'Billing', icon: ScanLine, perm: 'pos' },
   { href: '/orders', label: 'Orders', icon: ClipboardList, perm: 'pos' },
+  { href: '/payments', label: 'Pending payments', icon: CalendarClock, perm: 'customers.due' },
   { href: '/kitchen', label: 'Kitchen', icon: ChefHat, perm: 'kitchen' },
   { href: '/register', label: 'Cash register', icon: Banknote, perm: 'register' },
   { href: '/expenses', label: 'Expenses', icon: ReceiptIndianRupee, perm: 'expenses' },
@@ -32,13 +34,15 @@ const NAV: { href: string; label: string; icon: typeof Plus; perm: Perm }[] = [
   { href: '/inventory', label: 'Inventory', icon: Package, perm: 'inventory' },
   { href: '/accounts', label: 'Accounts', icon: BookOpenText, perm: 'accounts' },
   { href: '/attendance', label: 'Attendance and pay', icon: CalendarCheck, perm: 'attendance' },
+  { href: '/feedback', label: 'Feedback', icon: Star, perm: 'reports' },
+  { href: '/profit', label: 'Profitability', icon: Percent, perm: 'reports' },
   { href: '/reports', label: 'Reports', icon: ChartColumn, perm: 'reports' },
   { href: '/staff', label: 'Staff and log', icon: UserCog, perm: 'audit' },
   { href: '/printers', label: 'Printer settings', icon: Printer, perm: 'settings' },
   { href: '/settings', label: 'Settings', icon: Settings, perm: 'settings' },
 ]
 
-export function Shell({ user, shop, logo, cloud, station, children }: { user: User; shop: string; logo: string; cloud: boolean; station: { id: number; name: string } | null; children: ReactNode }) {
+export function Shell({ user, shop, logo, cloud, kitchen, station, children }: { user: User; shop: string; logo: string; cloud: boolean; /** Show the kitchen screen in the menu. */ kitchen: boolean; station: { id: number; name: string } | null; children: ReactNode }) {
   const path = usePathname()
   const [open, setOpen] = useState(false)
   useEffect(() => setOpen(false), [path])
@@ -47,7 +51,7 @@ export function Shell({ user, shop, logo, cloud, station, children }: { user: Us
   const body = (
     <div className="flex h-dvh">
       {open && <button aria-label="Close menu" className="fixed inset-0 z-30 bg-[#0a1a38]/40 lg:hidden" onClick={() => setOpen(false)} />}
-      <aside className={cn('no-print fixed inset-y-0 left-0 z-40 flex w-64 flex-col gap-3 overflow-y-auto bg-background p-4 transition-transform max-lg:rounded-r-3xl lg:static lg:m-3 lg:mr-0 lg:rounded-card', open ? 'max-lg:translate-x-0' : 'max-lg:-translate-x-full max-lg:invisible', slim && 'lg:w-[4.75rem] lg:p-3')}>
+      <aside className={cn('no-print fixed inset-y-0 left-0 z-40 flex w-64 flex-col gap-3 overflow-y-auto bg-background p-4 transition-transform max-lg:rounded-r-3xl lg:relative lg:m-3 lg:mr-0 lg:rounded-card', open ? 'max-lg:translate-x-0' : 'max-lg:-translate-x-full max-lg:invisible', slim && 'lg:w-[4.75rem] lg:p-3')}>
         <Link href="/" className={cn('block shrink-0', slim && '[@media(max-height:800px)]:lg:hidden')} aria-label={`${shop}, home`}>
           <img src={logo || '/brand/logo.png'} alt={logo ? shop : 'PIZZARO POS'} className={cn('mx-auto max-h-24 w-40 object-contain', slim && 'lg:hidden')} />
           {slim && <img src={logo || '/brand/mark.png'} alt="" className="mx-auto hidden size-12 object-contain lg:block" />}
@@ -61,9 +65,10 @@ export function Shell({ user, shop, logo, cloud, station, children }: { user: Us
           )}
           <InstallButton slim={slim} className={cn('flex-auto text-sm', slim && 'lg:flex-none')} />
         </div>
+        {!cloud && <NotificationBell className={cn('hidden size-10 justify-center rounded-full lg:flex', !slim && 'absolute top-3 right-3 bg-background')} />}
         {/* Only the links scroll, so the account and Sign out under them stay on screen. */}
-        <nav className="flex min-h-32 flex-1 flex-col gap-0.5 overflow-y-auto [@media(max-height:800px)]:lg:gap-0" aria-label="Main">
-          {NAV.filter((n) => can(user, n.perm) && !(cloud && ['/pos', '/kitchen', '/settings', '/printers'].includes(n.href))).map((n) => (
+        <nav className="flex min-h-32 flex-1 flex-col gap-0.5 overflow-y-auto pb-4 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)] [@media(max-height:800px)]:lg:gap-0" aria-label="Main">
+          {NAV.filter((n) => can(user, n.perm) && (n.href !== '/kitchen' || kitchen) && !(cloud && ['/pos', '/kitchen', '/settings', '/printers'].includes(n.href))).map((n) => (
             <Link
               key={n.href}
               href={n.href}
@@ -81,19 +86,17 @@ export function Shell({ user, shop, logo, cloud, station, children }: { user: Us
         <div className="no-print flex items-center gap-3 px-3 pt-3 lg:hidden">
           <Button variant="outline" size="icon" aria-label="Open menu" onClick={() => setOpen(true)}><MenuIcon /></Button>
           <img src={logo || '/brand/logo.png'} alt={logo ? shop : 'PIZZARO POS'} className="h-11 max-w-36 object-contain" />
-          <span className={cn('flex-auto text-sm', slim && 'lg:flex-none')} />
-          {!cloud && <PrinterPill />}
+          <span className="flex-1" />
+          {!cloud && <NotificationBell className="size-11 justify-center rounded-full border bg-background" />}
         </div>
         <main className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3 lg:p-4">
-          <div className="no-print contents">
-            {cloud ? <p className="mb-3 flex items-center gap-2 rounded-2xl bg-blue-soft px-4 py-2.5 text-sm text-blue"><CloudOff className="size-4" /> Cloud copy, for viewing only. Changes are made at the shop.</p> : <PrintAlerts />}
-          </div>
+          {cloud && <p className="no-print mb-3 flex items-center gap-2 rounded-2xl bg-blue-soft px-4 py-2.5 text-sm text-blue"><CloudOff className="size-4" /> Cloud copy, for viewing only. Changes are made at the shop.</p>}
           {children}
         </main>
       </div>
     </div>
   )
-  return cloud ? body : <QzStation station={station}><PrintStatusProvider>{body}</PrintStatusProvider></QzStation>
+  return cloud ? body : <QzStation station={station}><PrintStatusProvider><Notifications>{body}</Notifications></PrintStatusProvider></QzStation>
 }
 
 export function PrinterPill() {

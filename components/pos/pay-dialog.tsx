@@ -4,24 +4,28 @@ import { useState } from 'react'
 import { can } from '@/lib/perms'
 import { cn } from '@/lib/utils'
 import { useAction } from '../hooks'
+import { LATER } from '@/lib/types'
 import { rupees } from '@/lib/pricing'
 import { Button } from '../ui/button'
 import { Dialog } from '../ui/dialog'
-import { Field, Input, MoneyInput, Select } from '../ui/form'
+import { Field, Input, MoneyInput, Segmented, Select } from '../ui/form'
 import { useMethods, useUser } from '../user'
 import type { Till } from './use-till'
 
-const ICON: Record<string, typeof Wallet> = { cash: Banknote, upi: QrCode, card: CreditCard, credit: CalendarClock }
+const ICON: Record<string, typeof Wallet> = { cash: Banknote, upi: QrCode, card: CreditCard }
 type Pay = { method: string; amount: number | null; ref: string }
 
 /**
  * The customer pays outside this program (QR stand, card machine or cash). The
- * cashier then says how it was paid; that confirmation creates the bill.
+ * cashier then says how it was paid; that confirmation creates the bill. With Pay
+ * later the bill is made just the same, and what is open waits under Pending payments.
  */
 export function PayDialog({ till, busy, onClose, onConfirm }: { till: Till; busy: boolean; onClose: () => void; onConfirm: (p: { method: string; amount: number; ref: string }[], pin?: string, quoteId?: number) => void }) {
   const total = till.totals.total
-  const { methods: usual, later } = useMethods()
-  const methods = later ? [...usual, later] : usual
+  const { methods } = useMethods()
+  const [later, setLater] = useState(false)
+  /** With Pay later: what is paid now all the same. */
+  const [part, setPart] = useState<number | null>(null)
   const [quoteId, setQuoteId] = useState<number>()
   const [method, setMethod] = useState<string | null>(null)
   const [given, setGiven] = useState<number | null>(null)
@@ -34,12 +38,10 @@ export function PayDialog({ till, busy, onClose, onConfirm }: { till: Till; busy
   const other = methods.find((m) => m.id !== 'cash')?.id ?? 'cash'
 
   const paid = split?.reduce((a, p) => a + (p.amount ?? 0), 0) ?? 0
-  const owes = method === 'credit' || split?.some((p) => p.method === 'credit')
-  const nobody = owes && !till.draft.customer
-  const ready = !nobody && (!ask || pin.length >= 4) && (total === 0 || (split ? paid === total && split.every((p) => p.amount) : !!method && (method !== 'cash' || given === null || given >= total)))
+  const ready = (!ask || pin.length >= 4) && (total === 0 || (later ? (part ?? 0) < total && (!part || !!method) : split ? paid === total && split.every((p) => p.amount) : !!method && (method !== 'cash' || given === null || given >= total)))
   const confirm = () => {
     if (!ready || busy) return
-    const payments = total === 0 ? [] : split ? split.map((p) => ({ ...p, amount: p.amount! })) : [{ method: method!, amount: total, ref }]
+    const payments = total === 0 ? [] : later ? [...(part ? [{ method: method!, amount: part, ref }] : []), { method: LATER, amount: total - (part ?? 0), ref: '' }] : split ? split.map((p) => ({ ...p, amount: p.amount! })) : [{ method: method!, amount: total, ref }]
     onConfirm(payments, ask ? pin : undefined, quoteId)
   }
   /** Same amount for everyone; the first pays the odd paise. */
@@ -55,16 +57,28 @@ export function PayDialog({ till, busy, onClose, onConfirm }: { till: Till; busy
       onKeyDown={(e) => {
         const typing = e.target instanceof HTMLInputElement
         if (e.key === 'Enter' && (typing || e.target === e.currentTarget || (e.target as HTMLElement).dataset.pay)) (e.preventDefault(), confirm())
-        else if (!split && !typing && methods[Number(e.key) - 1]) (e.preventDefault(), setMethod(methods[Number(e.key) - 1].id))
+        else if (!split && !later && !typing && methods[Number(e.key) - 1]) (e.preventDefault(), setMethod(methods[Number(e.key) - 1].id))
       }}
     >
       <div className="space-y-5 overflow-y-auto p-6">
         <div className="text-center">
-          <p className="text-muted-foreground">To collect</p>
+          <p className="text-muted-foreground">{later ? 'Bill amount' : 'To collect'}</p>
           <p className="num text-5xl font-extrabold tracking-tight">{rupees(total)}</p>
         </div>
         {ask && <div className="rounded-2xl bg-warning-soft p-4"><Field label="Manager PIN" hint={free ? 'Complimentary items need a manager.' : 'This discount needs a manager.'}><Input type="password" inputMode="numeric" autoComplete="one-time-code" value={pin} onChange={(e) => setPin(e.target.value)} /></Field></div>}
-        {total > 0 && !split && (
+        {total > 0 && (
+          <Segmented label="When is it paid?" className="[&>button]:h-12 [&>button]:text-base [&>button]:font-bold" value={later ? 'later' : 'now'} onChange={(v) => (setLater(v === 'later'), setSplit(null), setMethod(null), setPart(null), setRef(''))}
+            options={[{ value: 'now', label: <span className="flex items-center justify-center gap-2"><Banknote className="size-5" /> Pay now</span> }, { value: 'later', label: <span className="flex items-center justify-center gap-2"><CalendarClock className="size-5" /> Pay later</span> }]} />
+        )}
+        {total > 0 && later && (
+          <div className="space-y-4">
+            <p className="rounded-2xl bg-warning-soft px-4 py-3 text-sm text-warning">The invoice and the KOT print now. The invoice says <b>payment pending</b>, and {rupees(total - (part ?? 0))} waits under Pending payments{till.draft.customer ? ` for ${till.draft.customer.name}` : ''}.</p>
+            <Field label="Paying a part now? (optional)"><MoneyInput value={part} onChange={setPart} placeholder="0" /></Field>
+            {!!part && part < total && <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="How was the part paid?">{methods.map((m) => <button key={m.id} type="button" role="radio" aria-checked={method === m.id} onClick={() => setMethod(m.id)} className="h-11 flex-1 rounded-full border px-4 text-sm font-bold whitespace-nowrap aria-checked:border-primary aria-checked:bg-primary aria-checked:text-white">{m.label}</button>)}</div>}
+            {!!part && part >= total && <p role="alert" className="text-sm font-semibold text-danger">That is the whole bill. Choose Pay now instead.</p>}
+          </div>
+        )}
+        {total > 0 && !later && !split && (
           <>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="radiogroup" aria-label="How was it paid?">
               {methods.map(({ id: m, label: name }, i) => {
@@ -83,7 +97,7 @@ export function PayDialog({ till, busy, onClose, onConfirm }: { till: Till; busy
                 {given !== null && <p className="flex justify-between text-lg font-bold"><span>{given >= total ? 'Change to return' : 'Still short'}</span><span className="num">{rupees(Math.abs(given - total))}</span></p>}
               </div>
             )}
-            {method && method !== 'cash' && method !== 'credit' && <Field label="Reference (optional)" hint="Last digits of the UPI or card slip"><Input value={ref} maxLength={60} onChange={(e) => setRef(e.target.value)} /></Field>}
+            {method && method !== 'cash' && <Field label="Reference (optional)" hint="Last digits of the UPI or card slip"><Input value={ref} maxLength={60} onChange={(e) => setRef(e.target.value)} /></Field>}
           </>
         )}
         {split && (
@@ -102,7 +116,7 @@ export function PayDialog({ till, busy, onClose, onConfirm }: { till: Till; busy
             </p>
           </div>
         )}
-        {total > 0 && (
+        {total > 0 && !later && (
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <span className="text-muted-foreground">Split payment:</span>
             {split ? (
@@ -118,11 +132,10 @@ export function PayDialog({ till, busy, onClose, onConfirm }: { till: Till; busy
             )}
           </div>
         )}
-        {nobody && <p role="alert" className="rounded-2xl bg-warning-soft px-4 py-3 text-sm font-semibold text-warning">To pay later, close this and choose a saved customer first. Otherwise nobody knows who owes the money.</p>}
         <QuotePicker value={quoteId} onChange={setQuoteId} />
       </div>
       <div className="border-t p-4">
-        <Button size="lg" variant="accent" className="w-full" disabled={!ready || busy} onClick={confirm}>{busy ? 'Saving…' : total === 0 ? 'Confirm free bill' : owes ? (split ? 'Confirm, part is paid later' : 'Confirm, to be paid later') : 'Payment received, confirm bill'}</Button>
+        <Button size="lg" variant="accent" className="w-full" disabled={!ready || busy} onClick={confirm}>{busy ? 'Saving…' : total === 0 ? 'Confirm free bill' : later ? 'Confirm, payment pending' : 'Payment received, confirm bill'}</Button>
       </div>
     </Dialog>
   )

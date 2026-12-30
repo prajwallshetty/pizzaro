@@ -30,7 +30,33 @@ export const PRINT_LABEL: Record<PrintKind, string> = {
   shift: 'Shift report',
   day: 'Day report',
   test: 'Test print',
+  payment: 'Payment receipt',
 }
+
+export type PayStatus = 'paid' | 'partial' | 'unpaid' | 'refunded'
+export const PAY_LABEL: Record<PayStatus, string> = { paid: 'Paid', partial: 'Partially paid', unpaid: 'Unpaid', refunded: 'Refunded' }
+type Money = Pick<OrderDTO, 'status' | 'total' | 'refunded' | 'due'>
+/** Whether the money is in. It says nothing about how far the food is. Null for a cancelled order: nothing is to be paid. */
+export function payStatus(o: Money): PayStatus | null {
+  if (o.status === 'cancelled') return null
+  if (o.status !== 'confirmed') return 'unpaid'
+  if (o.refunded && o.refunded === o.total) return 'refunded'
+  return !o.due ? 'paid' : o.due >= o.total - o.refunded ? 'unpaid' : 'partial'
+}
+/** The payment method that means "not paid yet". */
+export const LATER = 'credit'
+/** Money that really came in for a bill, when it was made and afterwards. */
+export const received = (o: Pick<OrderDTO, 'payments' | 'collected'>) => [
+  ...o.payments.filter((p) => p.method !== LATER),
+  ...o.collected.map((c) => ({ method: c.method, amount: c.amount, ref: '' })),
+]
+/** How far an order can be, once the kitchen has it. */
+export const ORDER_STEPS = ['queued', 'preparing', 'ready', 'served', 'completed'] as const
+export type OrderStage = 'held' | 'new' | 'preparing' | 'ready' | 'served' | 'completed' | 'cancelled'
+export const STAGE_LABEL: Record<OrderStage, string> = { held: 'On hold', new: 'New', preparing: 'Preparing', ready: 'Ready', served: 'Served', completed: 'Completed', cancelled: 'Cancelled' }
+/** How far the food is. It says nothing about the money. */
+export const orderStage = (o: Pick<OrderDTO, 'status' | 'kitchenStatus'>): OrderStage =>
+  o.status === 'cancelled' ? 'cancelled' : o.status === 'held' ? 'held' : o.kitchenStatus === 'none' || o.kitchenStatus === 'queued' ? 'new' : o.kitchenStatus
 
 export type SizeDTO = { id: number; name: string; short: string; sort: number; active: boolean }
 export type CategoryDTO = { id: number; name: string; parentId: number | null; printerId: number | null; sort: number; available: boolean; active: boolean }
@@ -137,6 +163,8 @@ export type RefundDTO = {
   cgst: number
   sgst: number
   method: string
+  /** Part of it that lowered what was owed instead of being paid out. */
+  offDue: number
   reason: string
   items: { itemId: number; name: string; qty: number; amount: number }[]
   userName: string
@@ -150,7 +178,7 @@ export type OrderDTO = {
   businessDate: string
   type: OrderType
   status: 'held' | 'open' | 'confirmed' | 'cancelled'
-  kitchenStatus: 'none' | 'queued' | 'preparing' | 'ready' | 'completed'
+  kitchenStatus: 'none' | 'queued' | 'preparing' | 'ready' | 'served' | 'completed'
   tableName: string
   customer: { id: number; name: string; mobile: string; points: number; discountBps: number; gstin: string; birthday: string | null } | null
   customerName: string
@@ -176,6 +204,8 @@ export type OrderDTO = {
   shop: ShopInfo | null
   pointsEarned: number
   refunded: number
+  /** Still to be paid. */
+  due: number
   userName: string
   createdAt: string
   createdWhen: string
@@ -191,6 +221,8 @@ export type OrderDTO = {
   quote: string
   items: OrderItemDTO[]
   payments: { method: string; amount: number; ref: string }[]
+  /** Money that came in after the bill was made. ref groups what was paid at one time. */
+  collected: { id: number; ref: string; method: string; amount: number; when: string; user: string; note: string }[]
   refunds: RefundDTO[]
 }
 

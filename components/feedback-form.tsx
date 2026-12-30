@@ -4,13 +4,15 @@ import { useState } from 'react'
 import { STARS } from '@/lib/feedback'
 import { cn } from '@/lib/utils'
 import { Button } from './ui/button'
-import { Field, Textarea } from './ui/form'
+import { Field, Input, Textarea } from './ui/form'
 
 export function FeedbackForm({ token, shop }: { token: string; shop: string }) {
   const [overall, setOverall] = useState(0)
   const [food, setFood] = useState(0)
   const [service, setService] = useState(0)
   const [comment, setComment] = useState('')
+  const [name, setName] = useState('')
+  const [mobile, setMobile] = useState('')
   const [state, setState] = useState<'open' | 'sending' | 'done'>('open')
   const [error, setError] = useState('')
   if (state === 'done')
@@ -27,7 +29,7 @@ export function FeedbackForm({ token, shop }: { token: string; shop: string }) {
       setState('sending')
       setError('')
       try {
-        const r = await fetch(`/api/feedback/${token}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ overall, food: food || null, service: service || null, comment }) })
+        const r = await fetch(`/api/feedback/${token}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ overall, food: food || null, service: service || null, comment, name, mobile }) })
         if (r.ok) return setState('done')
         setError((await r.json()).error?.message ?? 'That did not work. Please try again.')
       } catch {
@@ -39,6 +41,13 @@ export function FeedbackForm({ token, shop }: { token: string; shop: string }) {
       <Stars label="Overall" value={overall} onChange={setOverall} large />
       <div className="space-y-1 border-y py-3"><Stars label="Food" value={food} onChange={setFood} /><Stars label="Service" value={service} onChange={setService} /></div>
       <Field label="Anything to add? (optional)"><Textarea rows={3} maxLength={500} value={comment} onChange={(e) => setComment(e.target.value)} /></Field>
+      <details className="rounded-2xl bg-muted px-4 py-3">
+        <summary className="cursor-pointer text-sm font-semibold">Want us to call you back? (optional)</summary>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <Field label="Name"><Input autoComplete="name" maxLength={60} value={name} onChange={(e) => setName(e.target.value)} /></Field>
+          <Field label="Mobile number"><Input type="tel" autoComplete="tel" maxLength={16} value={mobile} onChange={(e) => setMobile(e.target.value)} /></Field>
+        </div>
+      </details>
       {error && <p role="alert" className="text-sm font-semibold text-danger">{error}</p>}
       <Button type="submit" size="lg" variant="accent" className="w-full" disabled={!overall || state === 'sending'}>{state === 'sending' ? 'Sending…' : 'Send'}</Button>
     </form>

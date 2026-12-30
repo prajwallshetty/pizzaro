@@ -6,6 +6,9 @@ export const feedbackSchema = z.object({
   food: stars.nullable(),
   service: stars.nullable(),
   comment: z.string().trim().max(500),
+  // Both only if the visitor wants to be called back.
+  name: z.string().trim().max(60).default(''),
+  mobile: z.string().trim().regex(/^(\+?[\d ]{10,16})?$/, 'Check the mobile number').default(''),
 })
-export type FeedbackInput = z.infer<typeof feedbackSchema>
+export type FeedbackInput = z.input<typeof feedbackSchema>
 export const STARS = ['', 'Bad', 'Not good', 'Okay', 'Good', 'Excellent']

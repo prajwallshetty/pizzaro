@@ -109,7 +109,7 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
     if (!canSave) return void (till.problem && toast.error(till.problem))
     if (needsAddress) return setOpen('customer')
     const o = await save('kitchen')
-    if (o) (toast.success(`Order ${o.orderNo} sent to the kitchen`), finish(o))
+    if (o) finish(o)
   }
   /** Keep the current order for later. Sent orders are already kept, apart from unsent changes. */
   async function park(): Promise<boolean> {
@@ -119,7 +119,6 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
       return true
     }
     const o = await save('hold')
-    if (o) toast.success(`Order ${o.orderNo} is on hold`)
     return !!o
   }
   const hold = async () => (await park()) && (till.reset(), setSheet(false))
@@ -233,7 +232,7 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
         setSplitting(null)
         till.load(a)
         void unpaid.reload()
-        toast.success(`Bill ${a.orderNo} now, then ${b.orderNo} from Unpaid orders`)
+        toast.success(`Bill ${a.orderNo} now, then ${b.orderNo} from Unpaid orders`, { id: 'done' })
       }} />}
       {open === 'note' && (
         <Dialog open onClose={() => setOpen(null)} title="Note for the whole order">
@@ -413,19 +412,21 @@ function LastBill({ order, onChange, onDone }: { order: OrderDTO; onChange: (o: 
         <a href={`/print/${order.id}?kind=kot`} target="_blank" rel="noreferrer" className={buttonVariants({ variant: 'outline', className: 'w-full' })}><Printer /> Print KOT in browser</a>
       </div>
     )
-  const print = (kind: 'receipt' | 'kot', done: string) => submit(() => call('orders.print', { kind, orderId: order.id }), done).then(reload)
+  // How it goes shows right below, so nothing has to pop up.
+  const print = (kind: 'receipt' | 'kot') => submit(() => call('orders.print', { kind, orderId: order.id })).then(reload)
   return (
     <div className="space-y-4 py-4">
       <div className="rounded-3xl bg-green-soft p-5">
         <div className="mb-3 flex items-center gap-3">
           <span className="grid size-11 shrink-0 place-items-center rounded-full bg-green text-white"><Check className="size-6" strokeWidth={3} /></span>
-          <p><b className="block text-xl leading-tight">Order completed</b><span className="num text-sm">Order {order.orderNo}{order.tableName && `, table ${order.tableName}`}</span></p>
+          <p><b className="block text-xl leading-tight">{order.due ? 'Order confirmed' : 'Order completed'}</b><span className="num text-sm">Order {order.orderNo}{order.tableName && `, table ${order.tableName}`}</span></p>
         </div>
+        {order.due > 0 && <p className="num mb-3 flex items-center justify-between rounded-2xl bg-warning-soft px-4 py-2.5 font-bold text-warning"><span>{order.due < order.total ? 'Partly paid, still open' : 'Payment pending'}</span><span>{rupees(order.due)}</span></p>}
         {data && <ReceiptFeed order={order} job={data.jobs.filter((j) => j.kind === 'receipt').sort((a, b) => b.id - a.id)[0]} method={label} />}
       </div>
       <div className="grid grid-cols-2 gap-2">
-        <Button variant="outline" disabled={busy} onClick={() => print('receipt', 'Bill sent to the printer')}><Printer /> Customer bill</Button>
-        <Button variant="outline" disabled={busy} onClick={() => print('kot', 'KOT sent to the printer again')}><RotateCcw /> KOT again</Button>
+        <Button variant="outline" disabled={busy} onClick={() => print('receipt')}><Printer /> Customer bill</Button>
+        <Button variant="outline" disabled={busy} onClick={() => print('kot')}><RotateCcw /> KOT again</Button>
         <a href={`/print/${order.id}`} target="_blank" rel="noreferrer" className={buttonVariants({ variant: 'outline' })}><Printer /> Print bill (browser)</a>
         <a href={`/print/${order.id}?kind=kot`} target="_blank" rel="noreferrer" className={buttonVariants({ variant: 'outline' })}><Printer /> Print KOT (browser)</a>
       </div>
