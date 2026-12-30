@@ -3,7 +3,7 @@ import { backupNow } from '../lib/server/backup'
 import { closeDays } from '../lib/server/day'
 import { getDb, getSettings } from '../lib/server/db'
 import { heartbeat, sweep } from '../lib/server/jobs'
-import { checkOutlet, isEmptyCloud, pushChanges, setSync } from '../lib/server/sync'
+import { checkOutlet, isEmptyCloud, pullFeedback, pushChanges, setSync } from '../lib/server/sync'
 import { logError } from '../lib/server/log'
 import { printNext } from './worker'
 
@@ -67,6 +67,7 @@ async function syncCloud() {
     prepared = true
     console.log('[cloud] connected')
   }
+  await pullFeedback(url, cloud)
   await pushChanges(url, cloud)
   await heartbeat(db, 'cloud_last_sync')
 }

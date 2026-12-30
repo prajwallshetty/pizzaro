@@ -88,6 +88,10 @@ For the link, set *Address customers can reach* under Settings, *WhatsApp*. It m
 
 The message, the country code and the expiry are set in the same place.
 
+**Feedback QR code**: every bill ends with a code. The customer scans it, gives stars for the visit, the food and the service, and may add a comment. No app and no sign-in. A bill can be rated once, within 30 days, and nobody can change or delete a rating. The dashboard shows the averages and the latest comments; all of them are under Reports, *Customer ratings*. The code uses the same *Address customers can reach*. **Until you set one, bills print without the code**, because a phone could not open it. Settings, *Feedback* has the switch and the text.
+
+**Logo**: bills carry the PIZZARO logo. Upload another under Settings, *Business*, or switch it off under *Tickets*.
+
 **Quotes**: each bill gets a random line from the *Quotes* page at the bottom, never the same twice in a row. The cashier can choose one while taking payment. A bill keeps its quote forever.
 
 **Pay later**: switch it on under Settings, *Payments*. It needs a saved customer, and what they owe is under Customers and Accounts.
@@ -144,7 +148,7 @@ Forgotten PIN: `npm run reset-pin -- "Name" 1234` on the shop computer.
 
 ## Seeing the shop from home (cloud copy)
 
-The shop computer can send every change to a PostgreSQL database in the cloud. Billing never waits for it: without internet, changes queue up and go out later. The cloud copy only shows data; nothing can be changed there.
+The shop computer can send every change to a PostgreSQL database in the cloud. Billing never waits for it: without internet, changes queue up and go out later. The cloud copy only shows data; nothing can be changed there. The one exception is ratings: customers may give them there, and the shop computer collects them within seconds when it is online.
 
 1. Create a PostgreSQL 15+ database with any provider and set `CLOUD_DATABASE_URL` on the shop computer. Every outlet needs its own database: the program refuses one that belongs to another. Include `?sslmode=require` so the connection is encrypted.
 2. Run this same program on a server with `DATABASE_URL` set to that database, `POS_CLOUD_VIEW=1`, and `POS_CLOUD_KEY` set to a long random text. Put it behind HTTPS; the sign-in does not work without it, except on localhost.

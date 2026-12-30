@@ -19,11 +19,14 @@ export const noWrites = () => {
 
 type Ctx = { params: Promise<Record<string, string>> }
 
-/** Shared route wrapper: same-origin check for writes, and errors as JSON the screens can show. */
-export function route(handler: (a: { req: Request; db: DB; params: Record<string, string> }) => unknown) {
+/**
+ * Shared route wrapper: same-origin check for writes, and errors as JSON the screens can show.
+ * `open` skips the check, for a route that uses no sign-in and so has nothing another site could abuse.
+ */
+export function route(handler: (a: { req: Request; db: DB; params: Record<string, string> }) => unknown, open = false) {
   return async (req: Request, ctx: Ctx): Promise<Response> => {
     try {
-      if (req.method !== 'GET') {
+      if (req.method !== 'GET' && !open) {
         const origin = req.headers.get('origin')
         const host = (isCloudView() && req.headers.get('x-forwarded-host')) || req.headers.get('host')
         if (origin && new URL(origin).host !== host) return fail(403, 'BAD_ORIGIN', 'Request from another site was blocked.')

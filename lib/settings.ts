@@ -70,6 +70,8 @@ export const settingsSchema = z.object({
     /** 0: links do not expire. */
     linkDays: z.number().int().min(0).max(3650),
   }),
+  /** A QR code at the end of the bill. It uses the public address above. */
+  feedback: z.object({ enabled: z.boolean(), caption: text(80) }),
   quotes: z.object({
     enabled: z.boolean(),
     categories: z.array(z.enum(QUOTE_CATEGORIES)),
@@ -125,6 +127,7 @@ Today's vibe: "{quote}"
 Hope to see you again soon!
 Thank you for choosing {shop_name}.`,
   },
+  feedback: { enabled: true, caption: 'How was your food and service?\nScan to rate your visit' },
   quotes: { enabled: true, categories: [...QUOTE_CATEGORIES], defaultId: null, onKot: false },
   accounts: { lockedUntil: '' },
   backup: { keepDays: 30, folder: '' },

@@ -170,7 +170,7 @@ describe('receipt', () => {
       const doc = receiptDoc({ ...o, shop: { ...o.shop!, name: 'Pizzaro' } }, { ...s, receipt: { ...s.receipt, template } }, columns)
       expect(Math.max(...docText(doc, columns).split('\n').map((l) => l.length))).toBeLessThanOrEqual(columns)
       expect(docText(doc, columns)).toContain('TOTAL')
-      expect(encodeDoc(doc, columns).includes(Buffer.from([0x1d, 0x76, 0x30, 0, 48, 0]))).toBe(template !== 'compact')
+      expect(encodeDoc(doc, columns).includes(Buffer.from([0x1d, 0x76, 0x30, 0, 48, 0]))).toBe(true)
     }
   })
 })

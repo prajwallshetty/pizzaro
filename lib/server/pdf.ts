@@ -3,6 +3,7 @@ import path from 'node:path'
 import PDFDocument from 'pdfkit'
 import { BASIS_LABEL, hours } from '../attendance'
 import { inWords, money, pct } from '../pricing'
+import { qrPath } from '../print/qr'
 import type { Settings } from '../settings'
 import { payLabel, TYPE_LABEL, type OrderDTO, type ShopInfo } from '../types'
 import { dataDir } from './db'
@@ -47,15 +48,15 @@ function finish(d: Doc, note: string) {
   d.end()
 }
 
-/** The restaurant's logo, or its name when there is none. Returns where the text below may start. */
+/** The restaurant's own logo or the PIZZARO one, then its details. Returns where the text below may start. */
 function letterhead(d: Doc, shop: ShopInfo, logo: string | undefined): number {
   const own = /\/api\/images\/([0-9a-f]{32})$/.exec(logo ?? '')?.[1]
-  const file = own ? path.join(/*turbopackIgnore: true*/ dataDir(), 'images', own) : shop.name.toLowerCase().includes('pizzaro') ? path.join(/*turbopackIgnore: true*/ process.cwd(), 'public/brand/logo.png') : null
+  const file = own ? path.join(/*turbopackIgnore: true*/ dataDir(), 'images', own) : path.join(/*turbopackIgnore: true*/ process.cwd(), 'public/brand/logo.png')
   let y = M
   try {
-    const bytes = file && fs.readFileSync(file)
+    const bytes = fs.readFileSync(file)
     // Only JPEG and PNG can go into a PDF; older uploads were WebP.
-    if (bytes && (bytes[0] === 0xff || bytes[0] === 0x89)) (d.image(bytes, M, y, { fit: [150, 62] }), (y += 70))
+    if (bytes[0] === 0xff || bytes[0] === 0x89) (d.image(bytes, M, y, { fit: [150, 62] }), (y += 70))
   } catch {}
   y = say(d, shop.name, M, y, { b: true, size: 13, width: 260 }) + 2
   for (const t of [shop.address, shop.phone && `Phone ${shop.phone}`, shop.gstin && `GSTIN ${shop.gstin}`, shop.fssai && `FSSAI ${shop.fssai}`]) if (t) y = say(d, t, M, y, { size: 8.5, color: SOFT, width: 260 }) + 1
@@ -84,7 +85,7 @@ function row(d: Doc, y: number, cells: Cell[], o: { b?: boolean; size?: number; 
  * The bill as a PDF. `open` is for links anyone with the address can use: it shows
  * the buyer's name but never the phone number or home address.
  */
-export async function invoicePdf(o: OrderDTO, s: Settings, open = false): Promise<Buffer> {
+export async function invoicePdf(o: OrderDTO, s: Settings, open = false, feedback = ''): Promise<Buffer> {
   const { d, done } = start(`Invoice ${o.invoiceNo}`)
   const shop = o.shop ?? s.shop
   const taxed = o.taxGroups.length > 0
@@ -147,6 +148,16 @@ export async function invoicePdf(o: OrderDTO, s: Settings, open = false): Promis
   y = Math.max(y, ly) + 22
   if (y + 60 > bottom(d)) (d.addPage(), (y = M))
   if (o.quote) y = say(d, `“${o.quote}”`, M, y, { width: W, align: 'center', size: 10.5, b: true }) + 6
+  if (feedback) {
+    const side = 74
+    if (y + side + 50 > bottom(d)) (d.addPage(), (y = M))
+    y = say(d, s.feedback.caption, M, y + 6, { width: W, align: 'center', color: SOFT }) + 6
+    const q = qrPath(feedback)
+    const x = M + (W - side) / 2
+    d.save().translate(x, y).scale(side / q.size).path(q.d).fill('#000').restore()
+    d.link(x, y, side, side, feedback) // on a phone, tapping is easier than scanning
+    y += side + 10
+  }
   if (s.receipt.footer) say(d, s.receipt.footer, M, y, { width: W, align: 'center', color: SOFT })
   if (o.status === 'cancelled') {
     const { count } = d.bufferedPageRange()

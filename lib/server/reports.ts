@@ -133,6 +133,21 @@ const MAIN: ReportDef[] = [
         FROM "Order" o JOIN "Customer" c ON c.id = o."customerId" WHERE ${confirmed(r)} GROUP BY c.id HAVING count(*) > 1 ORDER BY bills DESC, total DESC`),
   },
   {
+    id: 'feedback', group: 'Sales', title: 'Customer ratings', about: 'Stars from 1 to 5, given through the QR code on the bill, by the day they were given',
+    run: async (db, r) => {
+      const rows = await db.$queryRaw<{ overall: number; food: number | null; service: number | null }[]>`
+        SELECT to_char(f.at AT TIME ZONE ${TZ}, 'YYYY-MM-DD HH24:MI') AS "when", f.overall, f.food, f.service, f.comment, o."invoiceNo" AS invoice, COALESCE(c.name, o."customerName") AS customer, o."userName" AS cashier
+        FROM "Feedback" f JOIN "Order" o ON o.id = f.id LEFT JOIN "Customer" c ON c.id = o."customerId"
+        WHERE ${await ratedIn(db, r)} ORDER BY f.at DESC, f.id DESC`
+      const avg = (k: 'overall' | 'food' | 'service') => mean(rows.map((x) => x[k]))
+      return {
+        columns: [t('when', 'When'), n('overall', 'Overall'), n('food', 'Food'), n('service', 'Service'), t('comment', 'Comment'), t('invoice', 'Bill'), t('customer', 'Customer'), t('cashier', 'Cashier')],
+        rows: rows as Row[],
+        totals: rows.length ? { when: `Average of ${rows.length}`, overall: avg('overall'), food: avg('food'), service: avg('service') } : undefined,
+      }
+    },
+  },
+  {
     id: 'offers', group: 'Sales', title: 'Offers and coupons', about: 'How often each was used and what it cost',
     run: async (db, r) =>
       withTotals([t('name', 'Offer'), t('code', 'Coupon'), n('bills', 'Bills'), n('customers', 'Customers'), m('discount', 'Discount given'), m('total', 'Sales with it')], await db.$queryRaw<Row[]>`
@@ -341,6 +356,28 @@ async function headline(db: Tx, r: Range) {
 export type Span = 'day' | 'week' | 'month'
 
 /** Numbers for today, this week or this month, next to the same stretch of the one before. */
+/** To one decimal; null when nobody answered. */
+const mean = (v: (number | null)[]) => {
+  const x = v.filter((n) => n !== null)
+  return x.length ? Math.round((x.reduce((a, b) => a + b, 0) / x.length) * 10) / 10 : null
+}
+/** Given on these business days, which end some hours after midnight. */
+async function ratedIn(db: Tx, r: Range) {
+  const { dayStartHour } = (await getSettings(db)).numbering
+  return Prisma.sql`(f.at AT TIME ZONE ${TZ} - make_interval(hours => ${dayStartHour}::int))::date BETWEEN ${r.from}::date AND ${r.to}::date`
+}
+async function ratings(db: Tx, r: Range) {
+  const day = await ratedIn(db, r)
+  const rows = await db.$queryRaw<{ overall: number; food: number | null; service: number | null }[]>`SELECT f.overall, f.food, f.service FROM "Feedback" f WHERE ${day}`
+  const latest = await db.$queryRaw<{ id: number; orderNo: string; overall: number; comment: string; at: Date }[]>`
+    SELECT f.id, o."orderNo", f.overall, f.comment, f.at FROM "Feedback" f JOIN "Order" o ON o.id = f.id WHERE ${day} AND f.comment <> '' ORDER BY f.at DESC, f.id DESC LIMIT 4`
+  return {
+    count: rows.length, overall: mean(rows.map((x) => x.overall)), food: mean(rows.map((x) => x.food)), service: mean(rows.map((x) => x.service)),
+    spread: [5, 4, 3, 2, 1].map((stars) => ({ stars, count: rows.filter((x) => x.overall === stars).length })),
+    latest: latest.map(({ at, ...x }) => ({ ...x, when: formatWhen(at) })),
+  }
+}
+
 export async function dashboard(db: Tx, today: string, span: Span = 'day') {
   const weekday = (new Date(`${today}T00:00:00Z`).getUTCDay() + 6) % 7
   const from = span === 'day' ? today : span === 'week' ? addDays(today, -weekday) : `${today.slice(0, 7)}-01`
@@ -355,7 +392,7 @@ export async function dashboard(db: Tx, today: string, span: Span = 'day') {
   const trendFrom = span === 'month' ? from : addDays(today, -13)
   const days = Math.round((Date.parse(today) - Date.parse(trendFrom)) / 86_400_000) + 1
   const sold = (r: Range) => Prisma.sql`SELECT i."productId", sum(i.qty)::int AS qty, sum(i."netTotal")::float8 AS total FROM "OrderItem" i JOIN "Order" o ON o.id = i."orderId" WHERE ${confirmed(r)} GROUP BY 1`
-  const [current, past, payments, hours, top, least, categories, cashiers, trendRows, types, estimate, stock, held, cancelled] = await Promise.all([
+  const [current, past, payments, hours, top, least, categories, cashiers, trendRows, types, estimate, stock, held, cancelled, feedback] = await Promise.all([
     headline(db, now), headline(db, before), paymentTotals(db, now), hourly(db, now),
     db.$queryRaw<{ name: string; image: string | null; qty: number; total: number }[]>`SELECT p.name, p.image, s.qty, s.total FROM (${sold(now)}) s JOIN "Product" p ON p.id = s."productId" ORDER BY qty DESC, total DESC LIMIT 5`,
     db.$queryRaw<{ name: string; qty: number }[]>`SELECT p.name, COALESCE(s.qty, 0)::int AS qty FROM "Product" p LEFT JOIN (${sold(now)}) s ON p.id = s."productId" WHERE p.active AND p.available ORDER BY qty, COALESCE(s.total, 0), p.name LIMIT 5`,
@@ -368,8 +405,10 @@ export async function dashboard(db: Tx, today: string, span: Span = 'day') {
     stockList(db),
     db.order.groupBy({ by: ['status'], where: { status: { in: ['held', 'open'] } }, _count: true, _sum: { total: true } }),
     db.order.aggregate({ where: { status: 'cancelled', mergedIntoId: null, businessDate: { gte: from, lte: today } }, _count: true, _sum: { total: true } }),
+    ratings(db, now),
   ])
   return {
+    feedback,
     today, span, from, now: current, before: past, payments, hours, top, least, categories, cashiers, profit: estimate,
     cancelled: { count: cancelled._count, total: cancelled._sum.total ?? 0 },
     trend: Array.from({ length: days }, (_, i) => {

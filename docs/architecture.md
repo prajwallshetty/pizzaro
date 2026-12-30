@@ -21,6 +21,7 @@ ESC/POS printers <--TCP / USB / spooler-- local service --'                  '--
 | `lib/server/books.ts`, `money.ts`, `book-reports.ts` | Double entry, payments to and from people, statements |
 | `lib/attendance.ts`, `lib/server/staffing.ts` | Hours, lateness, pay |
 | `lib/whatsapp.ts`, `lib/server/share.ts`, `lib/server/pdf.ts` | Message, bill links, PDFs |
+| `lib/server/feedback.ts`, `app/f/`, `lib/print/qr.ts` | Ratings through the QR code on the bill |
 | `lib/server/stock.ts`, `register.ts`, `reports.ts` | Stock, shifts and cash, reports |
 | `lib/server/actions/` | Everything the screens can ask for |
 | `lib/print/` | Ticket layouts, ESC/POS encoding, connections |
@@ -57,6 +58,7 @@ Each line remembers how many were sent to the kitchen (`sentQty`). Saving prints
 | Nothing is booked twice | Every entry has a unique `source`, such as `sale:15` |
 | The past stays as it was | Entries are append-only; corrections are reversal entries; closed periods refuse new ones |
 | Bill links cannot be guessed or read from the database | 32 random bytes, stored only as a hash, with expiry and withdrawal |
+| One rating per bill, never altered | The rating's id is the bill's id; the table is append-only |
 | No false delivery claims | A share row means "WhatsApp was opened". There is no "sent" state. |
 | Actions are traceable | Append-only audit log, with who asked and who approved |
 
@@ -73,10 +75,12 @@ A failure before any byte is sent is safe to retry. After that, nobody can know 
 - **Stock may go below zero.** A wrong count must not stop a sale; the screen shows it instead.
 - **Profit** is an estimate: sales without GST, less recipe cost, waste and expenses.
 - **Business day** starts at 4 am by default, so late bills count for the evening before.
-- **Cloud copy is one-way.** Two places that can both change bills would need conflict rules for invoice numbers and stock. One-way has no conflicts and never blocks the till.
+- **Cloud copy is one-way.** Two places that can both change bills would need conflict rules for invoice numbers and stock. One-way has no conflicts and never blocks the till. Ratings are the only rows made in the cloud; `pullFeedback` fetches them, and since nobody edits a rating they cannot conflict either.
 - **Bookings happen in the same transaction as the document.** A bill without its entry, or the other way round, cannot exist.
 - **UPI and card go through clearing accounts**, because the bank pays later and may keep a fee.
 - **Links only with a public address.** Without one the message leaves the link out rather than sending one that does not open.
+- **Feedback codes are stored readable**, unlike bill links: a reprint needs the same code, and it opens nothing but an empty form. They are 12 random bytes, to keep the QR code small.
+- **QR codes print as pictures**, because not every cheap printer can draw them.
 - **PINs**: hashed with scrypt, limited attempts, server-side sessions. The browser's origin is checked on every change.
 
 ## More outlets, or a hosted service

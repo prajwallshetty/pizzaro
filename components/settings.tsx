@@ -3,7 +3,8 @@ import { DatabaseBackup, ImagePlus, Pencil, Plus, Printer as PrinterIcon, Refres
 import { useEffect, useRef, useState } from 'react'
 import { call } from '@/lib/client'
 import { EDITABLE_ROLES, PERMS, PERM_IDS, permsOf } from '@/lib/perms'
-import { cancelDoc, docText, kotDoc, receiptDoc, refundDoc } from '@/lib/print/layout'
+import { cancelDoc, docText, kotDoc, receiptDoc, refundDoc, type Doc } from '@/lib/print/layout'
+import { qrPath } from '@/lib/print/qr'
 import { sampleCancelled, sampleKot, sampleOrder, sampleRefund } from '@/lib/print/sample'
 import type { Settings } from '@/lib/settings'
 import type { PrinterInput } from '@/lib/settings'
@@ -16,7 +17,7 @@ import { Badge, Card, CardTitle, Empty, Loading, PageHead } from './ui/card'
 import { Dialog } from './ui/dialog'
 import { Field, Input, MoneyInput, Segmented, Select, Textarea, Toggle } from './ui/form'
 
-const TABS = { business: 'Business', printers: 'Printers', receipt: 'Tickets', tax: 'Tax and numbers', billing: 'Billing rules', payments: 'Payments', whatsapp: 'WhatsApp', loyalty: 'Loyalty', permissions: 'Permissions', system: 'System and backup' }
+const TABS = { business: 'Business', printers: 'Printers', receipt: 'Tickets', tax: 'Tax and numbers', billing: 'Billing rules', payments: 'Payments', whatsapp: 'WhatsApp', feedback: 'Feedback', loyalty: 'Loyalty', permissions: 'Permissions', system: 'System and backup' }
 type Tab = keyof typeof TABS
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
@@ -88,6 +89,7 @@ export function SettingsScreen({ first, version, role }: { first: Settings; vers
       {tab === 'payments' && <Payments s={s} onChange={(payments) => setS({ ...s, payments })} />}
       {tab === 'permissions' && <Permissions s={s} mayEdit={role === 'super_admin'} onChange={(permissions) => setS({ ...s, permissions })} />}
       {tab === 'whatsapp' && <WhatsApp s={s} set={set} />}
+      {tab === 'feedback' && <FeedbackTab s={s} set={set} />}
       {tab === 'loyalty' && (
         <Card className="max-w-3xl space-y-5">
           <Toggle label="Loyalty points" hint="Saved customers collect points on every bill" checked={s.loyalty.enabled} onChange={(enabled) => set('loyalty', { enabled })} />
@@ -146,7 +148,7 @@ function Tickets({ s, set, list }: { s: Settings; set: Set; list: (v: string) =>
   const [show, setShow] = useState<keyof typeof PREVIEW>('receipt')
   const [columns, setColumns] = useState<'42' | '32'>('42')
   const width = Number(columns)
-  const doc = { receipt: () => receiptDoc(sampleOrder(s), s, width), kot: () => kotDoc(sampleKot(s), width), cancel: () => cancelDoc(sampleCancelled(s), s, width), refund: () => refundDoc(sampleOrder(s), sampleRefund(s), s, width) }[show]()
+  const doc = { receipt: () => receiptDoc(sampleOrder(s), s, width, { feedback: s.feedback.enabled && s.whatsapp.publicUrl ? sampleCode(s) : '' }), kot: () => kotDoc(sampleKot(s), width), cancel: () => cancelDoc(sampleCancelled(s), s, width), refund: () => refundDoc(sampleOrder(s), sampleRefund(s), s, width) }[show]()
   return (
     <>
       <Segmented label="Ticket" className="mb-3 w-fit max-w-full" value={show} onChange={setShow} options={(Object.keys(PREVIEW) as (typeof show)[]).map((value) => ({ value, label: PREVIEW[value] }))} />
@@ -155,7 +157,7 @@ function Tickets({ s, set, list }: { s: Settings; set: Set; list: (v: string) =>
           {show === 'receipt' && (
             <>
               <Field label="Layout"><Segmented label="Layout" value={s.receipt.template} onChange={(template) => set('receipt', { template })} options={[{ value: 'standard', label: 'Standard' }, { value: 'compact', label: 'Compact' }, { value: 'detailed', label: 'Detailed' }]} /></Field>
-              <Toggle label="Print the logo" hint="Choose yours under Business. Not on the compact bill." checked={s.receipt.showLogo} onChange={(showLogo) => set('receipt', { showLogo })} />
+              <Toggle label="Print the logo" hint="Choose yours under Business." checked={s.receipt.showLogo} onChange={(showLogo) => set('receipt', { showLogo })} />
               <Toggle label="Print the customer bill by itself" hint="Off: print it with a button when the customer asks" checked={s.receipt.autoPrint} onChange={(autoPrint) => set('receipt', { autoPrint })} />
               <Field label="Line under the name"><Input maxLength={120} value={s.receipt.header} onChange={(e) => set('receipt', { header: e.target.value })} /></Field>
               <Field label="Message at the bottom"><Textarea maxLength={200} value={s.receipt.footer} onChange={(e) => set('receipt', { footer: e.target.value })} /></Field>
@@ -188,7 +190,7 @@ function Tickets({ s, set, list }: { s: Settings; set: Set; list: (v: string) =>
         </Card>
         <Card>
           <CardTitle title="Preview" hint="With a made-up order"><Segmented label="Paper" value={columns} onChange={setColumns} options={[{ value: '42', label: '80 mm' }, { value: '32', label: '58 mm' }]} /></CardTitle>
-          <div className="overflow-x-auto"><div className="paper mx-auto w-fit rounded-xl border bg-white p-4">{show !== 'kot' && s.receipt.showLogo && s.receipt.template !== 'compact' && (s.shop.logo || s.shop.name.toLowerCase().includes('pizzaro')) && <img src={s.shop.logo || '/brand/logo.png'} alt="" className="mx-auto mb-2 max-h-24 w-44 object-contain grayscale contrast-200" />}{docText(doc, width)}</div></div>
+          <div className="overflow-x-auto"><div className="paper mx-auto w-fit rounded-xl border bg-white p-4">{show !== 'kot' && s.receipt.showLogo && <img src={s.shop.logo || '/brand/logo.png'} alt="" className="mx-auto mb-2 max-h-24 w-44 object-contain grayscale contrast-200" />}<Printed doc={doc} columns={width} /></div></div>
         </Card>
       </div>
     </>
@@ -362,13 +364,45 @@ function WhatsApp({ s, set }: { s: Settings; set: Set }) {
           <Field label="Country code" hint="Put before 10-digit numbers"><Input inputMode="numeric" maxLength={4} value={w.countryCode} onChange={(e) => set('whatsapp', { countryCode: e.target.value.replace(/\D/g, '') })} /></Field>
           <Field label="Bill links work for, days" hint="0: they never expire"><Whole value={w.linkDays} onChange={(linkDays) => set('whatsapp', { linkDays })} /></Field>
         </div>
-        <Field label="Address customers can reach" hint="A web address with https that leads to this program or its cloud copy. The message then has a private link to the PDF bill. Empty: no link, and the cashier can attach the PDF by hand."><Input type="url" placeholder="https://bills.example.com" value={w.publicUrl} onChange={(e) => set('whatsapp', { publicUrl: e.target.value.trim().replace(/\/+$/, '') })} /></Field>
+        <PublicAddress s={s} set={set} hint="The message then has a private link to the PDF bill. Empty: no link, and the cashier can attach the PDF by hand." />
         <div>
           <Field label="Message"><Textarea ref={box} rows={14} maxLength={1500} value={w.template} onChange={(e) => set('whatsapp', { template: e.target.value })} /></Field>
           <div className="mt-2 flex flex-wrap gap-1.5">{Object.entries(MESSAGE_FIELDS).map(([k, l]) => <button key={k} type="button" onClick={() => insert(k)} className="h-9 rounded-full border px-3 text-sm font-semibold hover:bg-muted"><Plus className="mr-1 inline size-3.5" />{l}</button>)}</div>
         </div>
       </Card>
       <Card><CardTitle title="Preview" hint="Lines whose field is empty are left out" /><p className="rounded-2xl rounded-tl-sm bg-green-soft p-4 text-sm break-words whitespace-pre-wrap">{preview}</p></Card>
+    </div>
+  )
+}
+
+const PublicAddress = ({ s, set, hint }: { s: Settings; set: Set; hint: string }) => (
+  <Field label="Address customers can reach" hint={`A web address with https that leads to this program or its cloud copy. ${hint}`}><Input type="url" placeholder="https://bills.example.com" value={s.whatsapp.publicUrl} onChange={(e) => set('whatsapp', { publicUrl: e.target.value.trim().replace(/\/+$/, '') })} /></Field>
+)
+
+const sampleCode = (s: Settings) => `${s.whatsapp.publicUrl || 'https://bills.example.com'}/f/only-an-example1`
+
+/** A ticket as it prints, with its QR code. The logo stands above it already. */
+function Printed({ doc, columns }: { doc: Doc; columns: number }) {
+  const at = doc.findIndex((r) => r.qr)
+  if (at < 0) return docText(doc, columns)
+  const q = qrPath(doc[at].qr!)
+  return <>{docText(doc.slice(0, at), columns)}<svg viewBox={`0 0 ${q.size} ${q.size}`} className="mx-auto my-2 size-28" shapeRendering="crispEdges" role="img" aria-label="QR code"><path d={q.d} /></svg>{docText(doc.slice(at + 1), columns)}</>
+}
+
+function FeedbackTab({ s, set }: { s: Settings; set: Set }) {
+  const on = s.feedback.enabled && !!s.whatsapp.publicUrl
+  return (
+    <div className="grid items-start gap-3 lg:grid-cols-2">
+      <Card className="space-y-5">
+        <p className="text-sm text-muted-foreground">Customers scan the code on their bill and give stars for the visit, the food and the service. Nothing to install and no sign-in. Each bill can be rated once, within 30 days. Ratings show on the dashboard, and all of them are under Reports, Customer ratings.</p>
+        <Toggle label="Print a feedback QR code on bills" hint="Also on PDF bills" checked={s.feedback.enabled} onChange={(enabled) => set('feedback', { enabled })} />
+        <PublicAddress s={s} set={set} hint="The code opens a page there. Also used for WhatsApp bill links." />
+        {s.feedback.enabled && !s.whatsapp.publicUrl && <p role="alert" className="rounded-2xl bg-warning-soft px-4 py-3 text-sm text-warning"><b>Bills print without the code for now.</b> A customer&apos;s phone cannot open a program that only runs inside your restaurant, so enter an address first.</p>}
+        <Field label="Text above the code"><Textarea maxLength={80} value={s.feedback.caption} onChange={(e) => set('feedback', { caption: e.target.value })} /></Field>
+      </Card>
+      <Card><CardTitle title="Preview" hint={on ? 'The end of a bill' : 'How it will look'} />
+        <div className="overflow-x-auto"><div className="paper mx-auto w-fit rounded-xl border bg-white p-4"><Printed doc={((d) => d.slice(d.findIndex((r) => r.text.startsWith('TOTAL')) - 1))(receiptDoc(sampleOrder(s), s, 42, { feedback: s.feedback.enabled ? sampleCode(s) : '' }))} columns={42} /></div></div>
+      </Card>
     </div>
   )
 }

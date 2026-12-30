@@ -5,7 +5,7 @@ import type { Settings } from '../settings'
 import { payLabel, TYPE_LABEL, type KotLine, type OrderDTO, type OrderType, type RefundDTO } from '../types'
 
 /** One printed row. `big` doubles height; `wide` doubles width too, so half as many characters fit. */
-export type Row = { text: string; bold?: boolean; big?: boolean; wide?: boolean; center?: boolean; logo?: true | Dots }
+export type Row = { text: string; bold?: boolean; big?: boolean; wide?: boolean; center?: boolean; logo?: true | Dots; /** Text of a QR code. */ qr?: string }
 export type Dots = { width: number; height: number; bits: string }
 export type Doc = Row[]
 
@@ -106,11 +106,11 @@ export function kotDoc(k: KotTicket, columns: number): Doc {
   return b.rows
 }
 
-type Opts = { reprint?: boolean; logo?: Dots | null }
+type Opts = { reprint?: boolean; logo?: Dots | null; /** Address for the QR code. */ feedback?: string }
 function header(b: Builder, s: Settings, o: OrderDTO, own: Dots | null | undefined) {
   const shop = o.shop ?? s.shop // details as they were when the bill was made
   const compact = s.receipt.template === 'compact'
-  const logo = s.receipt.showLogo && !compact ? (own ?? (shop.name.toLowerCase().includes('pizzaro') || undefined)) : undefined
+  const logo = s.receipt.showLogo ? (own ?? true) : undefined
   if (logo) b.rows.push({ text: '', logo })
   // The built-in logo already carries the name.
   if (logo !== true || shop.name.toLowerCase() !== 'pizzaro')
@@ -179,6 +179,7 @@ export function receiptDoc(o: OrderDTO, s: Settings, columns: number, opts: Opts
   if (o.customer && o.pointsEarned) b.line(`Points earned: ${o.pointsEarned}`)
   // The last thing on the paper, below everything that has to be there.
   if (o.quote) (b.rows.push({ text: '' }), b.line(`"${o.quote}"`, { center: true }))
+  if (opts.feedback) (b.rows.push({ text: '' }), b.line(s.feedback.caption, { center: true }), b.rows.push({ text: '', qr: opts.feedback }))
   if (s.receipt.footer) (b.rows.push({ text: '' }), b.line(s.receipt.footer, { center: true }))
   return b.rows
 }
@@ -289,6 +290,7 @@ export function docText(doc: Doc, columns: number): string {
   return doc
     .map((r) => {
       if (r.logo) return ''
+      if (r.qr) return ' '.repeat(Math.max(0, Math.floor((columns - 9) / 2))) + '[QR code]'
       const width = r.wide ? Math.floor(columns / 2) : columns
       const t = r.center ? ' '.repeat(Math.max(0, Math.floor((width - r.text.length) / 2))) + r.text : r.text
       return r.wide ? ' '.repeat(Math.max(0, Math.floor((columns - r.text.length) / 2))) + r.text : t

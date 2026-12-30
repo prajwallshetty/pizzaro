@@ -356,6 +356,7 @@ model Order {
   pointsEarned Int       @default(0)
   refunded     Int       @default(0)
   quote        String    @default("") // printed on the bill; never changes after that
+  feedbackToken String?  @unique // in the QR code on the bill
 
   userId       Int
   userName     String
@@ -374,6 +375,7 @@ model Order {
   jobs     PrintJob[]
   links    InvoiceLink[]
   shares   Share[]
+  feedback Feedback?
 
   @@unique([businessDate, orderSeq])
   @@index([invoiceDate, status])
@@ -736,6 +738,21 @@ model Share {
 
   @@index([orderId])
   @@index([customerId])
+}
+
+/// What a customer said about a visit. The id is that of the bill, so there is one at most.
+model Feedback {
+  id      Int      @id
+  order   Order    @relation(fields: [id], references: [id])
+  overall Int
+  food    Int?
+  service Int?
+  comment String   @default("")
+  at      DateTime @default(now()) @db.Timestamptz(3)
+  /// False: it came in through the cloud copy, and the shop has not collected it yet.
+  atShop  Boolean  @default(true)
+
+  @@index([at])
 }
 
 model Quote {

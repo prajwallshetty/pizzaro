@@ -1,4 +1,5 @@
 import { getDb, getSettings } from '@/lib/server/db'
+import { feedbackUrl } from '@/lib/server/feedback'
 import { logError } from '@/lib/server/log'
 import { getOrder } from '@/lib/server/orders'
 import { invoicePdf } from '@/lib/server/pdf'
@@ -16,7 +17,8 @@ export async function GET(_: Request, { params }: { params: Promise<{ token: str
     const id = await openLink(db, (await params).token)
     if (!id) return page(404, 'This link does not work any more', 'Please ask the restaurant for a new copy of your bill.')
     const o = await getOrder(db, id)
-    const pdf = await invoicePdf(o, await getSettings(db), true)
+    const s = await getSettings(db)
+    const pdf = await invoicePdf(o, s, true, await feedbackUrl(db, id, s))
     return new Response(new Uint8Array(pdf), { headers: { ...HEADERS, 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${o.invoiceNo!.replace(/[^A-Za-z0-9-]/g, '-')}.pdf"` } })
   } catch (e) {
     logError('invoice link', e)

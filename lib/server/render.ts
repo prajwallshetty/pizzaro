@@ -4,6 +4,7 @@ import { dayLabel, formatWhen } from '../time'
 import type { KotLine, PrintKind } from '../types'
 import { getLogo, getSettings, type Prisma, type Tx } from './db'
 import { dayReport } from './day'
+import { feedbackUrl } from './feedback'
 import { getOrder } from './orders'
 import { shiftSummary, type ShiftSummary } from './register'
 
@@ -36,7 +37,7 @@ export async function renderJob(db: Tx, job: Job, printer: { name: string; colum
       )
     }
     case 'receipt':
-      return receiptDoc(await getOrder(db, job.orderId!), s, printer.columns, { reprint, logo })
+      return receiptDoc(await getOrder(db, job.orderId!), s, printer.columns, { reprint, logo, feedback: await feedbackUrl(db, job.orderId!, s) })
     case 'cancel':
       return cancelDoc(await getOrder(db, job.orderId!), s, printer.columns, { reprint, logo })
     case 'refund': {

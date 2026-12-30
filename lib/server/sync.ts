@@ -99,6 +99,33 @@ async function send(local: pg.Client, cloud: pg.Client, limit: number, careful: 
   }
 }
 
+/**
+ * The only thing that travels the other way: ratings customers gave through the cloud
+ * copy. The shop keeps them, and from there they go up again like any other row.
+ */
+export async function pullFeedback(localUrl: string, cloudUrl: string): Promise<number> {
+  const cloud = await connect(cloudUrl)
+  let local: pg.Client | null = null
+  try {
+    const { rows } = await cloud.query<{ id: number; json: string }>(`SELECT id, row_to_json(f)::text AS json FROM "Feedback" f WHERE NOT "atShop" ORDER BY id LIMIT 500`)
+    if (!rows.length) return 0
+    local = await connect(localUrl)
+    const { rowCount } = await local.query(
+      `INSERT INTO "Feedback" (id, overall, food, service, comment, at) SELECT f.id, f.overall, f.food, f.service, f.comment, f.at
+       FROM json_populate_recordset(null::"Feedback", $1::json) f JOIN "Order" o ON o.id = f.id ON CONFLICT (id) DO NOTHING`,
+      [`[${rows.map((r) => r.json).join(',')}]`],
+    )
+    // Saved at the shop first: if this fails, the next round finds them there already.
+    await beginCopy(cloud)
+    await cloud.query(`UPDATE "Feedback" SET "atShop" = true WHERE id = ANY($1::int[])`, [rows.map((r) => r.id)])
+    await cloud.query('COMMIT')
+    return rowCount ?? 0
+  } finally {
+    await cloud.end().catch(() => {})
+    await local?.end().catch(() => {})
+  }
+}
+
 /** Send everything that is waiting. Returns how many changes went out. */
 export async function pushChanges(localUrl: string, cloudUrl: string, size = 2000): Promise<number> {
   const local = await connect(localUrl)

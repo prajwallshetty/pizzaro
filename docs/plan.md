@@ -70,5 +70,6 @@ Order lines store names, prices and tax as they were, so changing the menu never
 | 13 | WhatsApp bills through [click to chat](https://faq.whatsapp.com/5913398998672934), PDF invoices, quotes | Done; opening WhatsApp itself not tried on a real phone |
 | 14 | Accounts: double entry, dues, statements | Done; not reviewed by an accountant |
 | 15 | Attendance, shifts, payroll | Done, without statutory deductions |
+| 16 | Feedback QR code on bills, ratings on the dashboard | Done; not yet scanned from a real printed bill |
 
 Not included, and possible later without changing the core: payment gateway (left out on purpose), online ordering, Zomato and Swiggy, table map, delivery riders, several branches.

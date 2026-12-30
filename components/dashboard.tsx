@@ -1,5 +1,5 @@
 'use client'
-import { ArrowDownRight, ArrowUpRight, Banknote, BadgePercent, Landmark, Plus, Receipt, TrendingUp, Wallet, XCircle } from 'lucide-react'
+import { ArrowDownRight, ArrowUpRight, Banknote, Star, BadgePercent, Landmark, Plus, Receipt, TrendingUp, Wallet, XCircle } from 'lucide-react'
 import Link from 'next/link'
 import { useState } from 'react'
 import type { ReactNode } from 'react'
@@ -107,6 +107,7 @@ export function Dashboard({ first, cloud }: { first: OutputOf<'dashboard.get'>; 
             ) : <p className="mt-3 text-xl font-bold">Closed</p>}
             <Link href="/register" className={cn(buttonVariants({ size: 'sm' }), 'mt-4')}>{d.shift || cloud ? 'Go to register' : 'Open or review'}</Link>
           </section>
+          <Ratings f={d.feedback} span={now} />
           <Card>
             <CardTitle title="Best sellers" hint={now} />
             {!d.top.length ? <p className="text-sm text-muted-foreground">Nothing sold yet.</p> : (
@@ -166,6 +167,31 @@ function Kpi({ icon, tone, label, value, now, before, versus, note }: { icon: Re
       <p className="mt-1 text-xs text-muted-foreground">
         {change !== null ? <span className={cn('inline-flex items-center gap-0.5 font-bold', change >= 0 ? 'text-green-ink' : 'text-danger')}>{change >= 0 ? <ArrowUpRight className="size-3.5" /> : <ArrowDownRight className="size-3.5" />}{Math.abs(change)}% <span className="font-medium text-muted-foreground">vs {versus}</span></span> : (note ?? `No sales ${versus}`)}
       </p>
+    </Card>
+  )
+}
+
+/** What customers said through the QR code on the bill. */
+function Ratings({ f, span }: { f: OutputOf<'dashboard.get'>['feedback']; span: string }) {
+  const most = Math.max(1, ...f.spread.map((s) => s.count))
+  return (
+    <Card>
+      <CardTitle title="Customer ratings" hint={span}><Link href="/reports#feedback" className="text-sm font-bold underline">All</Link></CardTitle>
+      {!f.count ? <p className="text-sm text-muted-foreground">No ratings yet. Customers scan the QR code on their bill. <Link href="/settings#feedback" className="font-semibold underline">Set it up</Link></p> : (
+        <>
+          <div className="flex items-end gap-3">
+            <p className="num flex items-center gap-1.5 text-4xl font-extrabold tracking-tight">{f.overall!.toFixed(1)}<Star className="size-7 fill-orange text-orange" /></p>
+            <p className="num pb-1 text-sm text-muted-foreground">of 5, from {f.count} {f.count === 1 ? 'rating' : 'ratings'}</p>
+          </div>
+          <dl className="num mt-3 grid grid-cols-2 gap-2 text-sm">{([['Food', f.food], ['Service', f.service]] as const).map(([l, v]) => <div key={l} className="flex justify-between rounded-xl bg-muted px-3 py-2"><dt className="text-muted-foreground">{l}</dt><dd className="font-bold">{v === null ? '-' : v.toFixed(1)}</dd></div>)}</dl>
+          <ul className="num mt-3 space-y-1.5 text-sm">{f.spread.map((s) => (
+            <li key={s.stars} className="flex items-center gap-2"><span className="w-12 text-muted-foreground">{s.stars} {s.stars === 1 ? 'star' : 'stars'}</span><span className="h-2 flex-1 rounded-full bg-muted"><span className="block h-full rounded-full bg-lavender" style={{ width: `${(s.count / most) * 100}%` }} /></span><b className="w-6 text-right">{s.count}</b></li>
+          ))}</ul>
+          {f.latest.length > 0 && <ul className="mt-3 divide-y border-t text-sm">{f.latest.map((x) => (
+            <li key={x.id}><Link href={`/orders?open=${x.id}`} className="block py-2.5 hover:underline"><span className={cn('num font-bold', x.overall <= 2 && 'text-danger')}>{x.overall} of 5</span> <span className="break-words">{x.comment}</span><span className="num block text-xs text-muted-foreground">Order {x.orderNo}, {x.when}</span></Link></li>
+          ))}</ul>}
+        </>
+      )}
     </Card>
   )
 }

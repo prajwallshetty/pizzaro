@@ -10,6 +10,7 @@ import { ON_ACCOUNT, postRefund, postSale, reverse } from './books'
 import { audit, getSettings, inTx, isUniqueError, nextNumber, type Actor, type DB, type Prisma, type Tx } from './db'
 import { enqueue, enqueueKot, receiptPrinter } from './jobs'
 import { getMenu } from './menu'
+import { newFeedbackToken } from './feedback'
 import { chooseQuote } from './quotes'
 import { consume, type Sold } from './stock'
 
@@ -265,7 +266,7 @@ async function confirm(tx: Tx, order: Prisma.OrderModel, c: Confirm) {
   }
   await tx.order.update({
     where: { id: order.id },
-    data: { status: 'confirmed', invoiceNo, invoiceDate: date, confirmedAt: new Date(now), shop: s.shop, shiftId: c.shiftId, pointsEarned, userId: c.who.id!, userName: c.who.name, quote: await chooseQuote(tx, s.quotes, o.quoteId) },
+    data: { status: 'confirmed', invoiceNo, invoiceDate: date, confirmedAt: new Date(now), shop: s.shop, shiftId: c.shiftId, pointsEarned, userId: c.who.id!, userName: c.who.name, quote: await chooseQuote(tx, s.quotes, o.quoteId), feedbackToken: newFeedbackToken() },
   })
   await postSale(tx, { ...order, invoiceNo }, o.payments, date, c.who.name, now)
   if (order.billDiscount && (o.discount.kind === 'percent' || o.discount.kind === 'flat'))
