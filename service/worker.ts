@@ -1,7 +1,8 @@
 import type { DB } from '../lib/server/db'
 import { claimNext, markFailed, markPrinted } from '../lib/server/jobs'
 import { docText, renderJob, toBytes } from '../lib/server/render'
-import { PrintError, sendToPrinter, targetKey } from '../lib/print/transport'
+import { targetKey } from '../lib/print/queue'
+import { PrintError, sendToPrinter } from '../lib/print/transport'
 import type { Printer } from '../lib/generated/prisma/client'
 
 const busy = new Map<string, Promise<unknown>>()

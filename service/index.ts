@@ -43,7 +43,8 @@ async function lane(id: number | null) {
     let worked = false
     try {
       const printer = id === null ? null : await db.printer.findUnique({ where: { id } })
-      if (id !== null && !printer) break
+      // Given to another computer (or QZ Tray): that one prints it.
+      if (id !== null && (!printer || printer.deviceId)) break
       worked = await printNext(db, printer)
     } catch (e) {
       logError('print', e)
@@ -54,7 +55,7 @@ async function lane(id: number | null) {
   lanes.delete(id)
 }
 const openLanes = async () => {
-  for (const id of [null, ...(await db.printer.findMany({ select: { id: true } })).map((p) => p.id)])
+  for (const id of [null, ...(await db.printer.findMany({ where: { deviceId: null }, select: { id: true } })).map((p) => p.id)])
     if (running && !lanes.has(id)) lanes.set(id, lane(id))
 }
 

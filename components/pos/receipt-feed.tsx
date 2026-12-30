@@ -7,7 +7,7 @@ const SHOWN = 5
 /** The words follow the print job: paper moving on screen is not proof that paper came out. */
 function state(job: JobDTO | undefined) {
   if (!job || job.status === 'cancelled') return { text: 'Bill not sent to a printer', light: 'bg-white/30' }
-  if (job.status === 'printed') return { text: job.proof === 'sent' ? 'Bill sent to the printer' : 'Bill printed', light: 'bg-green' }
+  if (job.status === 'printed') return { text: job.proof === 'submitted' ? 'Bill handed to Windows' : job.proof === 'sent' ? 'Bill sent to the printer' : 'Bill printed', light: 'bg-green' }
   if (job.status === 'failed') return { text: 'Bill did not print', light: 'bg-danger' }
   if (job.status === 'uncertain') return { text: 'Check the printer', light: 'bg-orange' }
   if (job.error) return { text: 'Waiting for the printer', light: 'bg-orange animate-pulse' }

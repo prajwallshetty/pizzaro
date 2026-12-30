@@ -1,5 +1,6 @@
 import { AppError } from '../errors'
 import { formatWhen } from '../time'
+import type { Proof } from '../print/queue'
 import type { JobDTO, KotLine, PrintKind } from '../types'
 import type { Prisma } from './db'
 import { inTx, type DB, type Tx } from './db'
@@ -88,7 +89,7 @@ export async function claimNext(db: DB, printerId: number | null, at?: Date, dev
   return rows[0] ?? null
 }
 
-export const markPrinted = (db: DB, id: number, proof: 'sent' | 'checked' = 'sent') =>
+export const markPrinted = (db: DB, id: number, proof: Proof = 'sent') =>
   db.printJob.update({ where: { id }, data: { status: 'printed', error: null, printedAt: new Date(), proof } })
 
 export async function markFailed(db: DB, job: ClaimedJob, error: string, uncertain: boolean) {

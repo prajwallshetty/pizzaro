@@ -143,7 +143,18 @@ model PrintDevice {
   status         Json?
   errors         Json?
   scanWanted     Boolean   @default(false)
+  /// agent: the Windows print agent. qz: a browser that prints with QZ Tray.
+  kind           String    @default("agent")
+  ready          Boolean   @default(true)
   createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+}
+
+/// Signs what QZ Tray is asked to do. One row. Never copied, backed up or shown.
+model SigningKey {
+  id          Int      @id
+  privateKey  String
+  certificate String
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
 }
 
 model LoginAttempt {

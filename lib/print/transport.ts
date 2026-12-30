@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { dataDir } from '../data-dir'
+import type { Proof } from './queue'
 
 export type PrinterConfig = {
   type: string // network | system | usb | file
@@ -36,7 +37,7 @@ export async function sendToPrinter(p: PrinterConfig, data: Buffer, meta: { name
   return (await send(p, data, meta)) === true ? 'checked' : 'sent'
 }
 /** sent: the printer or its queue took the data. checked: it also answered that it had printed it. Neither proves paper is in someone's hand. */
-export type Proof = 'sent' | 'checked'
+export type { Proof }
 
 function send(p: PrinterConfig, data: Buffer, meta: { name: string; text: string }): Promise<unknown> {
   switch (p.type) {
@@ -53,11 +54,6 @@ function send(p: PrinterConfig, data: Buffer, meta: { name: string; text: string
     default:
       return Promise.reject(new PrintError('This printer has no connection set up'))
   }
-}
-
-/** Two entries for one physical printer must take turns. */
-export function targetKey(p: PrinterConfig): string {
-  return p.type === 'network' ? `${p.host}:${p.port}` : p.type === 'usb' ? p.device : `${p.type}:${p.systemName}`
 }
 
 // --- LAN / Wi-Fi, raw TCP (port 9100) --------------------------------------

@@ -26,6 +26,7 @@ ESC/POS printers <--TCP / USB / spooler-- local service --'                  '--
 | `lib/server/actions/` | Everything the screens can ask for |
 | `lib/print/` | Ticket layouts, ESC/POS encoding, connections |
 | `agent/`, `lib/server/agents.ts` | Print agent for a shop computer, and what it talks to |
+| `components/qz.tsx`, `lib/print/qz.ts`, `lib/server/qz.ts` | Printing with QZ Tray from the open POS, and its signatures |
 | `lib/server/jobs.ts` | Print queue states |
 | `lib/server/copy.ts`, `backup.ts`, `sync.ts` | Backup, restore, cloud copy |
 

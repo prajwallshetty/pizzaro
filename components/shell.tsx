@@ -12,6 +12,7 @@ import { ROLE_LABEL, type Role } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { useAction, useSubmit } from './hooks'
 import { InstallButton } from './install'
+import { QzStation } from './qz'
 import { PrintAlerts, PrintStatusProvider, usePrintStatus } from './print-status'
 import { Button } from './ui/button'
 import { Dialog } from './ui/dialog'
@@ -33,11 +34,11 @@ const NAV: { href: string; label: string; icon: typeof Plus; perm: Perm }[] = [
   { href: '/attendance', label: 'Attendance and pay', icon: CalendarCheck, perm: 'attendance' },
   { href: '/reports', label: 'Reports', icon: ChartColumn, perm: 'reports' },
   { href: '/staff', label: 'Staff and log', icon: UserCog, perm: 'audit' },
-  { href: '/printers', label: 'Printers', icon: Printer, perm: 'settings' },
+  { href: '/printers', label: 'Printer settings', icon: Printer, perm: 'settings' },
   { href: '/settings', label: 'Settings', icon: Settings, perm: 'settings' },
 ]
 
-export function Shell({ user, shop, logo, cloud, children }: { user: User; shop: string; logo: string; cloud: boolean; children: ReactNode }) {
+export function Shell({ user, shop, logo, cloud, station, children }: { user: User; shop: string; logo: string; cloud: boolean; station: { id: number; name: string } | null; children: ReactNode }) {
   const path = usePathname()
   const [open, setOpen] = useState(false)
   useEffect(() => setOpen(false), [path])
@@ -92,7 +93,7 @@ export function Shell({ user, shop, logo, cloud, children }: { user: User; shop:
       </div>
     </div>
   )
-  return cloud ? body : <PrintStatusProvider>{body}</PrintStatusProvider>
+  return cloud ? body : <QzStation station={station}><PrintStatusProvider>{body}</PrintStatusProvider></QzStation>
 }
 
 export function PrinterPill() {

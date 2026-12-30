@@ -275,13 +275,20 @@ export function dayDoc(d: DayReportData, day: string, s: Settings, columns: numb
   return b.rows
 }
 
-export function testDoc(name: string, columns: number, when: string): Doc {
+/** Shows everything a ticket can hold, so one test tells whether the printer can do it all. */
+export function testDoc(name: string, columns: number, when: string, logo: Dots | null = null): Doc {
   const b = new Builder(columns)
+  b.rows.push({ text: '', logo: logo ?? true })
   b.line('PRINTER TEST', { center: true, bold: true, wide: true, big: true })
   b.line(`${name} is working`, { center: true }).line(when, { center: true }).rule('=')
   b.line(`If this row fits on one line, ${columns} columns is right:`)
   b.rows.push({ text: '1234567890'.repeat(5).slice(0, columns) })
+  b.rule()
+  b.line('Left').line('Centre', { center: true }).rows.push({ text: 'Right'.padStart(columns) })
+  b.line('Bold text', { bold: true }).line('QR code:', { center: true })
+  b.rows.push({ text: '', qr: 'PIZZARO POS test' })
   b.rule('=')
+  b.line('The paper is cut below this line', { center: true })
   return b.rows
 }
 

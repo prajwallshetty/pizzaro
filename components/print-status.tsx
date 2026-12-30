@@ -7,6 +7,7 @@ import { can } from '@/lib/perms'
 import type { PrintReport } from '@/lib/server/jobs'
 import { PRINT_LABEL, type JobDTO } from '@/lib/types'
 import { useAction, useSubmit } from './hooks'
+import { useQz } from './qz'
 import { useUser } from './user'
 import { Badge, type Tone } from './ui/card'
 import { Button } from './ui/button'
@@ -23,8 +24,8 @@ const STATUS: Record<JobDTO['status'], [string, Tone]> = {
   queued: ['Waiting', 'neutral'], printing: ['Printing', 'blue'], printed: ['Printed', 'good'], failed: ['Failed', 'bad'], uncertain: ['Check printer', 'warn'], cancelled: ['Not needed', 'neutral'],
 }
 export const JobBadge = ({ job }: { job: JobDTO }) => {
-  // "Printed" only when the printer said so, or a person saw it.
-  const [label, tone]: [string, Tone] = job.status === 'printed' && job.proof === 'sent' ? ['Sent to printer', 'good'] : STATUS[job.status]
+  // "Submitted": Windows took it, and nothing more is known. "Printed" only when the printer said so, or a person saw it.
+  const [label, tone]: [string, Tone] = job.status === 'printed' && job.proof === 'submitted' ? ['Submitted', 'neutral'] : job.status === 'printed' && job.proof === 'sent' ? ['Sent to printer', 'good'] : STATUS[job.status]
   return <Badge tone={job.status === 'queued' && job.error ? 'warn' : tone}>{job.status === 'printed' && <Check />}{job.status === 'queued' && job.error ? 'Retrying' : label}</Badge>
 }
 
@@ -44,18 +45,26 @@ export function PrintAlerts() {
   }, [urgent])
 
   const act = (work: () => Promise<unknown>, done?: string) => submit(work, done).then(reload)
+  const qz = useQz()
   if (!report) return null
+  if (qz.station && qz.state !== 'connected' && !report.serviceUp)
+    return (
+      <Bar tone={qz.state === 'connecting' ? 'neutral' : 'bad'}>
+        <p className="flex-1">{qz.state === 'connecting' ? 'Connecting to QZ Tray…' : qz.state === 'asking' ? <><b>QZ Tray is asking for permission.</b> Press Allow in its window on this computer.</> : <><b>QZ Tray is not connected, so nothing prints.</b> Bills are saved. {qz.error} Start QZ Tray from the Windows Start menu.</>}</p>
+        {qz.state === 'off' && <Button size="sm" onClick={qz.reconnect}>Try again</Button>}
+      </Bar>
+    )
   if (!report.serviceUp)
     return (
       <Bar tone="bad">
-        <p className="flex-1"><b>No computer is connected to print.</b> Bills are saved. To print now, use <b>Print bill (browser)</b> or <b>Print KOT (browser)</b>. For automatic printing, start the program on the shop computer (online shops: set up the print agent under <Link href="/printers" className="font-bold underline">Printers</Link>).</p>
+        <p className="flex-1"><b>No computer is connected to print.</b> Bills are saved. To print now, use <b>Print bill (browser)</b> or <b>Print KOT (browser)</b>. For automatic printing, keep the POS open on the computer with the printer, or set one up under <Link href="/printers" className="font-bold underline">Printers</Link>.</p>
       </Bar>
     )
   return (
     <>
       {!report.kitchenReady && can(user, 'pos') && (
         <Bar tone="warn">
-          <p className="flex-1"><b>No kitchen printer yet.</b> KOTs cannot print until {can(user, 'settings') ? <a className="underline" href="/settings#printers">one is added in Settings</a> : 'an admin adds one in Settings'}.</p>
+          <p className="flex-1"><b>No kitchen printer yet.</b> KOTs cannot print until {can(user, 'settings') ? <a className="underline" href="/printers">one is chosen under Printers</a> : 'an admin adds one under Printers'}.</p>
         </Bar>
       )}
       {report.kitchenReady && (all ? jobs : jobs.slice(0, 2)).map((j) => (

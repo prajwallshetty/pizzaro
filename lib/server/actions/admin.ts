@@ -7,10 +7,11 @@ import { printerSchema, settingsSchema } from '../../settings'
 import { formatWhen } from '../../time'
 import { ROLES, type Role } from '../../types'
 import { hashPin, login, logout, pinMatches } from '../auth'
-import { addDevice as addAgent, askScan, foundByAgents, overview, revokeDevice } from '../agents'
+import { addDevice as addAgent, askScan, exchange, foundByAgents, overview, revokeDevice } from '../agents'
 import { isOnline } from '../device'
+import { enableStation, needStation, signingKey, signRequest } from '../qz'
 import { backupNow, listBackups } from '../backup'
-import { audit, getSettings, inTx, isUniqueError, type Tx } from '../db'
+import { audit, getSettings, inTx, isUniqueError, saveSettings, type Tx } from '../db'
 import { enqueue } from '../jobs'
 import { getMenu } from '../menu'
 import { logError, recentErrors } from '../log'
@@ -133,6 +134,14 @@ export const admin = {
     await revokeDevice(db, input.id)
     await audit(db, user, 'device.revoke', `Print computer ${input.id} removed`)
   }),
+  /** The few ticket settings that sit next to the printers. */
+  'printing.save': command('settings', z.object({ kot: settingsSchema.shape.kot.pick({ showPrices: true, showCustomer: true }).partial().default({}), receipt: settingsSchema.shape.receipt.pick({ autoPrint: true, showLogo: true }).partial().default({}) }), async ({ db, input, user }) =>
+    inTx(db, async (tx) => {
+      const s = await getSettings(tx)
+      await saveSettings(tx, { kot: { ...s.kot, ...input.kot }, receipt: { ...s.receipt, ...input.receipt } })
+      await audit(tx, user, 'settings.save', 'Settings changed: tickets', { detail: input })
+    }),
+  ),
   'printers.save': command('settings', printerSchema, async ({ db, input: { id: pid, ...data }, user }) =>
     inTx(db, async (tx) => {
       if (data.isDefault) await tx.printer.updateMany({ where: { use: data.use }, data: { isDefault: false } })
@@ -141,6 +150,16 @@ export const admin = {
       return p
     }),
   ),
+  /** This browser prints with QZ Tray from now on. */
+  'qz.enable': command('settings', z.object({ name: text(40).min(1, 'Enter a name') }), async ({ db, input, user }) => {
+    const d = await enableStation(db, input.name)
+    await audit(db, user, 'device.add', `QZ Tray on ${input.name} set up`)
+    return d
+  }),
+  'qz.certificate': query('any', none, async ({ db }) => ({ certificate: (await signingKey(db)).certificate })),
+  // Whoever works at that till: printing must not depend on an admin being signed in.
+  'qz.sync': command('any', z.unknown(), async ({ db, input }) => exchange(db, await needStation(db), input)),
+  'qz.sign': command('any', z.object({ request: z.string().max(2000) }), async ({ db, input }) => ({ signature: await signRequest(db, (await needStation(db)).id, input.request) })),
   'printers.test': command('settings', z.object({ id }), async ({ db, input }) => enqueue(db, { kind: 'test', printerId: input.id })),
 
   'menu.get': query('any', z.object({ all: z.boolean() }), async ({ db, input }) => getMenu(db, input.all)),

@@ -1,14 +1,16 @@
 import { Shell } from '@/components/shell'
 import { UserProvider } from '@/components/user'
 import { isCloudView } from '@/lib/server/auth'
+import { getDb } from '@/lib/server/db'
+import { station } from '@/lib/server/qz'
 import { guard, pageSettings } from '@/lib/server/page'
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await guard('any')
-  const s = await pageSettings()
+  const [s, device] = await Promise.all([pageSettings(), isCloudView() ? null : station(getDb())])
   return (
     <UserProvider user={user} methods={s.payments} whatsapp={{ enabled: s.whatsapp.enabled && !isCloudView(), countryCode: s.whatsapp.countryCode, link: !!s.whatsapp.publicUrl && s.whatsapp.template.includes('{invoice_link}') }}>
-      <Shell user={user} shop={s.shop.name} logo={s.shop.logo} cloud={isCloudView()}>{children}</Shell>
+      <Shell user={user} shop={s.shop.name} logo={s.shop.logo} cloud={isCloudView()} station={device && { id: device.id, name: device.name }}>{children}</Shell>
     </UserProvider>
   )
 }

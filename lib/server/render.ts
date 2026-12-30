@@ -52,7 +52,7 @@ export async function renderJob(db: Tx, job: Job, printer: { name: string; colum
       return dayDoc(await dayReport(db, date), `${dayLabel(date)} ${date.slice(0, 4)}`, s, printer.columns)
     }
     case 'test':
-      return testDoc(printer.name, printer.columns, formatWhen(job.createdAt))
+      return testDoc(printer.name, printer.columns, formatWhen(job.createdAt), logo)
   }
 }
 

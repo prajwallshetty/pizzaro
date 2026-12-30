@@ -6,10 +6,12 @@ import { closeDays } from './day'
 import type { DB } from './db'
 import { claimNext, heartbeat, markFailed, markPrinted, sweep, type ClaimedJob } from './jobs'
 import { logError } from './log'
+import type { PrintDeviceModel } from '../generated/prisma/models'
+import { signJob } from './qz'
 import { docText, renderJob, toBytes } from './render'
 
-const sha = (t: string) => createHash('sha256').update(t).digest('hex')
-const secret = () => randomBytes(32).toString('base64url')
+export const sha = (t: string) => createHash('sha256').update(t).digest('hex')
+export const secret = () => randomBytes(32).toString('base64url')
 const PAIR_MINUTES = 10
 export const TOKEN_MS = 3_600_000
 /** Silent for longer than this: shown as offline. */
@@ -18,7 +20,7 @@ export const ONLINE_MS = 15_000
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const tidy = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, '')
 
-const outlet = async (db: DB) => String((await db.setting.findUnique({ where: { id: 'outlet' } }))?.value ?? '')
+export const outlet = async (db: DB) => String((await db.setting.findUnique({ where: { id: 'outlet' } }))?.value ?? '')
 
 /** A new computer in the list, with a code that lets one agent take that place. */
 export async function addDevice(db: DB, name: string): Promise<{ id: number; code: string; minutes: number }> {
@@ -70,13 +72,17 @@ let closedAt = 0
  * touch jobs that were given to it.
  */
 export async function sync(db: DB, token: string, body: unknown): Promise<SyncResponse> {
-  const device = await deviceFor(db, token)
+  return exchange(db, await deviceFor(db, token), body)
+}
+
+export async function exchange(db: DB, device: PrintDeviceModel, body: unknown): Promise<SyncResponse> {
   const x = syncSchema.parse(body)
+  const qz = device.kind === 'qz'
   const scan = device.scanWanted && !x.found
   await db.printDevice.update({
     where: { id: device.id },
     data: {
-      lastSeenAt: new Date(), version: x.version, platform: x.platform, errors: x.errors,
+      lastSeenAt: new Date(), version: x.version, platform: x.platform, errors: x.errors, ready: x.ready,
       ...(x.found && { found: x.found, scanWanted: false }),
       ...(x.status && { status: x.status }),
     },
@@ -95,16 +101,20 @@ export async function sync(db: DB, token: string, body: unknown): Promise<SyncRe
     WHERE status = 'printing' AND "deviceId" = ${device.id} AND "claimedAt" < now() - ${LOST_MS} * interval '1 millisecond'
       AND NOT (id = ANY(${x.holding}::int[]))`
 
-  await heartbeat(db)
+  // Only something that can print counts as a working print service.
+  if (x.ready) await heartbeat(db)
   await sweep(db)
-  const printers = await db.printer.findMany({ where: { OR: [{ deviceId: device.id }, { deviceId: null }] }, orderBy: { id: 'asc' } })
+  // A browser with QZ Tray prints only on printers that were given to it.
+  const printers = await db.printer.findMany({ where: qz ? { deviceId: device.id } : { OR: [{ deviceId: device.id }, { deviceId: null }] }, orderBy: { id: 'asc' } })
   const jobs: AgentJob[] = []
-  for (const printer of [null, ...printers]) {
+  for (const printer of x.ready ? [null, ...printers] : []) {
     const job = await claimNext(db, printer?.id ?? null, undefined, device.id)
     if (!job) continue
     try {
       if (!printer?.active) throw new Error(printer ? `${printer.name} is switched off in Settings` : 'No printer is set up for this. Add one in Settings.')
-      jobs.push(await prepare(db, job, printer))
+      if (qz && printer.type !== 'system' && printer.type !== 'network') throw new Error(`${printer.name} cannot be used with QZ Tray. Choose it from the list again.`)
+      const ready = await prepare(db, job, printer)
+      jobs.push(qz ? { ...ready, qz: await signJob(db, ready, x.clock ?? Date.now()) } : ready)
     } catch (e) {
       await markFailed(db, job, e instanceof Error ? e.message : String(e), false)
     }
@@ -131,7 +141,7 @@ async function prepare(db: DB, job: ClaimedJob, printer: PrinterTarget & { colum
 /** Everything the Printers screen shows. */
 export async function overview(db: DB, now = Date.now()) {
   await sweep(db)
-  const [devices, printers, counts, last, jobs] = await Promise.all([
+  const [devices, printers, counts, last, jobs, history] = await Promise.all([
     db.printDevice.findMany({ where: { revokedAt: null }, orderBy: { id: 'asc' } }),
     db.printer.findMany({ orderBy: { id: 'asc' } }),
     db.printJob.groupBy({ by: ['printerId', 'status'], _count: true, where: { OR: [{ status: { in: ['queued', 'printing'] } }, { status: { in: ['failed', 'uncertain'] }, acknowledged: false }] } }),
@@ -140,13 +150,18 @@ export async function overview(db: DB, now = Date.now()) {
       where: { OR: [{ status: { in: ['queued', 'printing'] } }, { status: { in: ['failed', 'uncertain'] }, acknowledged: false }] },
       include: { order: { select: { orderNo: true } }, printer: { select: { name: true } } }, orderBy: { id: 'desc' }, take: 50,
     }),
+    db.printJob.findMany({ include: { order: { select: { orderNo: true } }, printer: { select: { name: true } } }, orderBy: { id: 'desc' }, take: 50 }),
   ])
+  const row = (j: (typeof jobs)[number]) => ({
+    id: j.id, kind: j.kind, status: j.status, proof: j.proof, orderId: j.orderId, orderNo: j.order?.orderNo ?? null, printer: j.printer?.name ?? null,
+    isReprint: j.isReprint, attempts: j.attempts, error: j.error, when: formatWhen(j.createdAt), printed: j.printedAt ? formatWhen(j.printedAt) : null,
+  })
   const count = (printerId: number, ...of: string[]) => counts.filter((c) => c.printerId === printerId && of.includes(c.status)).reduce((a, c) => a + c._count, 0)
-  const online = new Map(devices.map((d) => [d.id, !!d.lastSeenAt && now - d.lastSeenAt.getTime() < ONLINE_MS]))
+  const online = new Map(devices.map((d) => [d.id, d.ready && !!d.lastSeenAt && now - d.lastSeenAt.getTime() < ONLINE_MS]))
   return {
     latest: AGENT_VERSION,
     devices: devices.filter((d) => d.secretHash || (d.pairExpiresAt && d.pairExpiresAt.getTime() > now)).map((d) => ({
-      id: d.id, name: d.name, paired: !!d.secretHash, online: online.get(d.id)!, version: d.version, platform: d.platform,
+      id: d.id, name: d.name, kind: d.kind, ready: d.ready, paired: !!d.secretHash, online: online.get(d.id)!, version: d.version, platform: d.platform,
       lastSeen: d.lastSeenAt ? formatWhen(d.lastSeenAt) : null, errors: (d.errors ?? []) as string[],
     })),
     printers: printers.map((p) => {
@@ -160,13 +175,13 @@ export async function overview(db: DB, now = Date.now()) {
         waiting: count(p.id, 'queued', 'printing'), failed: count(p.id, 'failed', 'uncertain'), lastPrint: at ? formatWhen(at) : null,
       }
     }),
-    jobs: jobs.map((j) => ({ id: j.id, kind: j.kind, status: j.status, orderNo: j.order?.orderNo ?? null, printer: j.printer?.name ?? null, attempts: j.attempts, error: j.error, when: formatWhen(j.createdAt) })),
+jobs: jobs.map(row), history: history.map(row),
   }
 }
 
 /** Printers the agents can see, for the Add printer form. */
 export async function foundByAgents(db: DB) {
   const devices = await db.printDevice.findMany({ where: { revokedAt: null, secretHash: { not: null } }, orderBy: { id: 'asc' } })
-  return devices.map((d) => ({ id: d.id, name: d.name, platform: d.platform, found: (d.found ?? { system: [], usb: [], network: [] }) as { system: string[]; usb: string[]; network: string[] } }))
+  return devices.map((d) => ({ id: d.id, name: d.name, kind: d.kind, platform: d.platform, found: (d.found ?? { system: [], usb: [], network: [] }) as { system: string[]; usb: string[]; network: string[] } }))
 }
 export const askScan = async (db: DB) => void (await db.printDevice.updateMany({ where: { revokedAt: null }, data: { scanWanted: true } }))

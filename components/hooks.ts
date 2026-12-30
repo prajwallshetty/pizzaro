@@ -3,6 +3,7 @@ import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { ApiError, call } from '@/lib/client'
+import { printSoon } from './qz'
 import { useConnected, useLive } from './live'
 import type { ActionName, InputOf, OutputOf } from '@/lib/server/actions'
 
@@ -51,6 +52,7 @@ export function useSubmit() {
     setBusy(true)
     try {
       const r = await work()
+      printSoon()
       router.refresh() // pages kept for going back to may now be out of date
       if (done) toast.success(done)
       return r

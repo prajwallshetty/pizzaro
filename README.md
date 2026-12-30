@@ -20,7 +20,7 @@ Open <http://localhost:3000>. The first visit asks for the restaurant's details 
 
 Then, in this order:
 
-1. **Settings, Printers**: add the kitchen printer and the counter printer. Saving prints a test.
+1. **Printer settings**: add the kitchen printer and the counter printer. Saving prints a test.
 2. **Settings, Tax and numbers**: GST rate, prices with or without GST, invoice prefix, financial year. Ask your accountant which rate applies to you.
 3. **Menu**: add products, or *Export Excel*, fill the sheet and import it again.
 4. **Staff and log**: one person per name, each with their own PIN.
@@ -162,7 +162,7 @@ The copy includes customers' names and mobile numbers, and salaries, so choose t
 
 ## Run it online (Vercel and a print computer)
 
-The app runs on Vercel, the data is in a cloud PostgreSQL, and a small **print agent** on a Windows computer in the shop prints. **It needs internet: without it there is no billing.**
+The app runs on Vercel, the data is in a cloud PostgreSQL, and a Windows computer in the shop prints, with **QZ Tray** or a small **print agent**. **It needs internet: without it there is no billing.**
 
 ### 1. Database and Vercel
 
@@ -185,9 +185,8 @@ On Vercel, screens refresh every few seconds instead of instantly, and backups a
 ### 2. The print computer
 
 1. Install the printers in Windows (USB), or give LAN printers a fixed IP address.
-2. Install [Node.js](https://nodejs.org) 22 or newer.
-3. In the POS open **Printers, Add a computer**, and run the two PowerShell lines it shows.
-4. Under **Settings, Printers**, add the kitchen and bill printers, then press **Test print**.
+2. In the POS open **Printer settings** on that computer. Install QZ Tray and press **Use QZ Tray here** ([steps](docs/printing.md#qz-tray)). It prints while the POS is open there. To print without a browser, install [Node.js](https://nodejs.org) 22 or newer, press **Add a print agent** instead and run the two PowerShell lines it shows.
+3. Choose the printer for KOTs and bills, then press **Test print**.
 
 The agent needs no browser, starts when that Windows user signs in (switch on automatic sign-in if it should print after a restart with nobody there), and starts again within a minute if it stops. Its log is in `%LOCALAPPDATA%\PizzaroAgent`. To update it, run the install lines again; the Printers screen says when. Each restaurant has its own deployment and database.
 
