@@ -46,7 +46,7 @@ export function Shell({ user, shop, logo, cloud, children }: { user: User; shop:
     <div className="flex h-dvh">
       {open && <button aria-label="Close menu" className="fixed inset-0 z-30 bg-[#0a1a38]/40 lg:hidden" onClick={() => setOpen(false)} />}
       <aside className={cn('no-print fixed inset-y-0 left-0 z-40 flex w-64 flex-col gap-3 overflow-y-auto bg-background p-4 transition-transform max-lg:rounded-r-3xl lg:static lg:m-3 lg:mr-0 lg:rounded-card', open ? 'max-lg:translate-x-0' : 'max-lg:-translate-x-full max-lg:invisible', slim && 'lg:w-[4.75rem] lg:p-3')}>
-        <Link href="/" className="block" aria-label={`${shop}, home`}>
+        <Link href="/" className={cn('block shrink-0', slim && '[@media(max-height:800px)]:lg:hidden')} aria-label={`${shop}, home`}>
           <img src={logo || '/brand/logo.png'} alt={logo ? shop : 'PIZZARO POS'} className={cn('mx-auto max-h-24 w-40 object-contain', slim && 'lg:hidden')} />
           {slim && <img src={logo || '/brand/mark.png'} alt="" className="mx-auto hidden size-12 object-contain lg:block" />}
         </Link>
@@ -59,14 +59,15 @@ export function Shell({ user, shop, logo, cloud, children }: { user: User; shop:
           )}
           <InstallButton slim={slim} className={cn('flex-auto text-sm', slim && 'lg:flex-none')} />
         </div>
-        <nav className="flex flex-1 flex-col gap-0.5" aria-label="Main">
+        {/* Only the links scroll, so the account and Sign out under them stay on screen. */}
+        <nav className="flex min-h-32 flex-1 flex-col gap-0.5 overflow-y-auto [@media(max-height:800px)]:lg:gap-0" aria-label="Main">
           {NAV.filter((n) => can(user, n.perm) && !(cloud && ['/pos', '/kitchen', '/settings'].includes(n.href))).map((n) => (
             <Link
               key={n.href}
               href={n.href}
               title={n.label}
               aria-current={path === n.href ? 'page' : undefined}
-              className={cn('flex h-11 shrink-0 items-center gap-3 rounded-full px-4 [@media(max-height:880px)]:lg:h-9.5 font-semibold text-muted-foreground hover:bg-muted hover:text-foreground aria-[current]:bg-primary aria-[current]:text-white', slim && 'lg:justify-center lg:px-0')}
+              className={cn('flex h-11 shrink-0 items-center gap-3 rounded-full px-4 [@media(min-height:801px)_and_(max-height:880px)]:lg:h-9.5 [@media(max-height:800px)]:lg:h-8 font-semibold text-muted-foreground hover:bg-muted hover:text-foreground aria-[current]:bg-primary aria-[current]:text-white', slim && 'lg:justify-center lg:px-0')}
             >
               <n.icon className="size-5 shrink-0" /> <span className={cn(slim && 'lg:sr-only')}>{n.label}</span>
             </Link>
@@ -117,7 +118,7 @@ function Account({ user, slim, cloud }: { user: User; slim: boolean; cloud: bool
     location.assign('/login')
   }
   return (
-    <div className={cn('flex items-center gap-3 rounded-2xl bg-muted p-2.5', slim && 'lg:flex-col lg:p-1.5')}>
+    <div className={cn('flex shrink-0 items-center gap-3 rounded-2xl bg-muted p-2.5', slim && 'lg:flex-col lg:p-1.5')}>
       <button onClick={() => !cloud && setOpen(true)} title={cloud ? user.name : 'My account'} className="flex min-w-0 flex-1 items-center gap-3 text-left">
         <span className="grid size-10 shrink-0 place-items-center rounded-full bg-lavender-soft font-bold text-[#4c3ab8]">{user.name.slice(0, 1).toUpperCase()}</span>
         <span className={cn('min-w-0', slim && 'lg:sr-only')}>
