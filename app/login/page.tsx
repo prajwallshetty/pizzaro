@@ -14,7 +14,6 @@ export default async function Login() {
   if (user) redirect(home(user))
   if (!(await trusted())) return <DeviceForm />
   const people = await db.user.findMany({ where: { active: true }, select: { id: true, name: true, role: true }, orderBy: { name: 'asc' } })
-  if (!people.length && !isCloudView()) redirect('/setup')
   // The cloud address is public, so it does not list who works here.
   return <LoginForm people={isCloudView() ? null : people} logo={(await getSettings(db)).shop.logo} />
 }
