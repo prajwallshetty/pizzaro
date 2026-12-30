@@ -6,7 +6,7 @@ import { can, home, permsOf } from '../../perms'
 import { printerSchema, settingsSchema } from '../../settings'
 import { formatWhen } from '../../time'
 import { ROLES, type Role } from '../../types'
-import { addDevice, hashPin, login, logout, pinMatches } from '../auth'
+import { hashPin, login, logout, pinMatches } from '../auth'
 import { backupNow, listBackups } from '../backup'
 import { audit, getSettings, inTx, isUniqueError, type Tx } from '../db'
 import { enqueue } from '../jobs'
@@ -43,7 +43,6 @@ export const admin = {
     const u = await db.user.findFirst({ where: { name: { equals: input.name.trim(), mode: 'insensitive' }, active: true } })
     return { home: home(await login(db, u?.id ?? 0, input.pin, input.key)) }
   }),
-  'auth.device': query('public', z.object({ key: z.string().max(200) }), async ({ input }) => addDevice(input.key)),
   'auth.logout': query('public', none, async ({ db }) => logout(db)),
   'auth.changePin': command('any', z.object({ old: z.string().max(12), pin }), async ({ db, input, user }) => {
     const me = await db.user.findUniqueOrThrow({ where: { id: user.id } })
