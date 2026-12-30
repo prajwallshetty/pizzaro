@@ -199,7 +199,7 @@ export type JobDTO = {
   printer: string | null
   kind: PrintKind
   status: PrintStatus
-  isReprint: boolean
+  proof: string; isReprint: boolean
   attempts: number
   error: string | null
   when: string

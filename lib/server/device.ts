@@ -8,7 +8,8 @@ import { cookies } from 'next/headers'
  */
 
 /** The whole program runs on a server on the internet, with the database in the cloud. */
-export const isOnline = () => process.env.POS_ONLINE === '1'
+// On Vercel it is always online, so a forgotten setting cannot leave the door open.
+export const isOnline = () => process.env.POS_ONLINE === '1' || !!process.env.VERCEL
 
 const COOKIE = 'pos_device'
 const stamp = (key: string) => createHmac('sha256', key).update('device').digest('hex')

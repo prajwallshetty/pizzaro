@@ -26,8 +26,8 @@ export async function printNext(db: DB, printer: Printer | null): Promise<boolea
       if (!printer?.active) throw new PrintError(printer ? `${printer.name} is switched off in Settings` : 'No printer is set up for this. Add one in Settings.')
       const doc = await renderJob(db, job, printer)
       const name = `${String(job.id).padStart(6, '0')}-${job.kind}`
-      await sendToPrinter(printer, toBytes(doc, printer.columns), { name, text: docText(doc, printer.columns) })
-      await markPrinted(db, job.id)
+      const proof = await sendToPrinter(printer, toBytes(doc, printer.columns), { name, text: docText(doc, printer.columns) })
+      await markPrinted(db, job.id, proof)
       console.log(`[print] #${job.id} ${job.kind} printed on ${printer.name}`)
     } catch (e) {
       // Anything unexpected happened before sending (e.g. building the ticket).

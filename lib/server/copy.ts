@@ -3,7 +3,7 @@ import type { Client } from 'pg'
 // Moves whole rows between databases as JSON. Used by backup, restore and cloud sync.
 
 /** Rows that belong to one computer only. */
-const LOCAL = ['Session', 'SyncOutbox', 'PrintJob', '_prisma_migrations']
+const LOCAL = ['Session', 'SyncOutbox', 'PrintJob', 'PrintDevice', 'LoginAttempt', '_prisma_migrations']
 const q = (name: string) => `"${name.replaceAll('"', '""')}"`
 
 /** Every table worth copying, each after the tables it points to. */

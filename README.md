@@ -160,20 +160,33 @@ The shop computer can send every change to a PostgreSQL database in the cloud. B
 
 The copy includes customers' names and mobile numbers, and salaries, so choose the provider with that in mind.
 
-## Run it online
+## Run it online (Vercel and a print computer)
 
-The whole program on a web server, with the data in a cloud PostgreSQL. Phones, tablets and computers use it in a browser from anywhere. **It needs internet: without it there is no billing.**
+The app runs on Vercel, the data is in a cloud PostgreSQL, and a small **print agent** on a Windows computer in the shop prints. **It needs internet: without it there is no billing.**
 
-1. **Database.** Create a PostgreSQL 15+ database with any provider. Use the *direct* connection address, not a transaction pooler (live updates need it), with `?sslmode=require`. Turn on the provider's backups.
-2. **Server.** Deploy this repository to any host that runs a `Dockerfile` and gives an https address, with these settings:
-   - `DATABASE_URL`: the database address
-   - `POS_ONLINE=1`
-   - `POS_ACCESS_KEY`: a long random text (16 characters or more). Each new device asks for it once; if you change it, every device has to enter it again at its next sign-in.
-   - `POS_TIMEZONE`: for example `Asia/Kolkata`
+### 1. Database and Vercel
 
-   Run **one** copy of the server.
-3. **Open the address**, enter the access key and set up the restaurant. Under Settings, *Feedback*, enter the same address so bills get the QR code.
-4. **Printing.** A server on the internet cannot reach your printers, so one computer in the shop runs the print program. Install Node 22, copy this folder, run `npm ci`, put `DATABASE_URL=...` and `POS_TIMEZONE=...` in a file named `.env`, then `npm run print-agent`. Keep it running, and update it whenever you update the server.
+Create a PostgreSQL 15+ database with any provider and turn on its backups. Import this repository in Vercel and set:
+
+| Name | Value |
+| --- | --- |
+| `DATABASE_URL` | The database address (`?sslmode=require`). A pooled address is best here. |
+| `DIRECT_DATABASE_URL` | Only if `DATABASE_URL` is a pooler: the direct address, used to update the database |
+| `POS_ACCESS_KEY` | A long random text, 16 characters or more. Each new device asks for it once. |
+| `POS_TIMEZONE` | For example `Asia/Kolkata` |
+
+Production builds update the database by themselves; preview builds never touch it. Open the site, enter the access key and set up the restaurant.
+
+On Vercel, screens refresh every few seconds instead of instantly, and backups are your database provider's. Any host that runs the `Dockerfile` works too: set `POS_ONLINE=1`, run one copy, and live updates work.
+
+### 2. The print computer
+
+1. Install the printers in Windows (USB), or give LAN printers a fixed IP address.
+2. Install [Node.js](https://nodejs.org) 22 or newer.
+3. In the POS open **Printers, Add a computer**, and run the two PowerShell lines it shows.
+4. Under **Settings, Printers**, add the kitchen and bill printers, then press **Test print**.
+
+The agent needs no browser, starts when that Windows user signs in (switch on automatic sign-in if it should print after a restart with nobody there), and starts again within a minute if it stops. Its log is in `%LOCALAPPDATA%\PizzaroAgent`. To update it, run the install lines again; the Printers screen says when. Each restaurant has its own deployment and database.
 
 **Moving an existing shop online**: start it once after updating (this brings old pictures into the database), then restore its latest backup into the empty cloud database: `DATABASE_URL=... npm run restore -- data/backups/<file>`. Do this before opening the online address.
 

@@ -1,5 +1,5 @@
-import path from 'node:path'
 import { PrismaPg } from '@prisma/adapter-pg'
+import { dataDir } from '../data-dir'
 import { Prisma, PrismaClient } from '../generated/prisma/client'
 import { withDefaults, type Settings } from '../settings'
 
@@ -7,9 +7,9 @@ export type DB = PrismaClient
 export type Tx = Prisma.TransactionClient
 export { Prisma }
 
-export const dataDir = () => path.resolve(/*turbopackIgnore: true*/ process.env.POS_DATA_DIR || 'data')
+export { dataDir }
 
-export const connect = (url: string): DB => new PrismaClient({ adapter: new PrismaPg({ connectionString: url, max: 10 }) })
+export const connect = (url: string): DB => new PrismaClient({ adapter: new PrismaPg({ connectionString: url, max: process.env.VERCEL ? 3 : 10 }) })
 
 const g = globalThis as { __posDb?: DB }
 export function getDb(): DB {

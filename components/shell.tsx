@@ -33,6 +33,7 @@ const NAV: { href: string; label: string; icon: typeof Plus; perm: Perm }[] = [
   { href: '/attendance', label: 'Attendance and pay', icon: CalendarCheck, perm: 'attendance' },
   { href: '/reports', label: 'Reports', icon: ChartColumn, perm: 'reports' },
   { href: '/staff', label: 'Staff and log', icon: UserCog, perm: 'audit' },
+  { href: '/printers', label: 'Printers', icon: Printer, perm: 'settings' },
   { href: '/settings', label: 'Settings', icon: Settings, perm: 'settings' },
 ]
 
@@ -61,7 +62,7 @@ export function Shell({ user, shop, logo, cloud, children }: { user: User; shop:
         </div>
         {/* Only the links scroll, so the account and Sign out under them stay on screen. */}
         <nav className="flex min-h-32 flex-1 flex-col gap-0.5 overflow-y-auto [@media(max-height:800px)]:lg:gap-0" aria-label="Main">
-          {NAV.filter((n) => can(user, n.perm) && !(cloud && ['/pos', '/kitchen', '/settings'].includes(n.href))).map((n) => (
+          {NAV.filter((n) => can(user, n.perm) && !(cloud && ['/pos', '/kitchen', '/settings', '/printers'].includes(n.href))).map((n) => (
             <Link
               key={n.href}
               href={n.href}

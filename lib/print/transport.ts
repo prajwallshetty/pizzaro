@@ -4,7 +4,7 @@ import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { dataDir } from '../server/db'
+import { dataDir } from '../data-dir'
 
 export type PrinterConfig = {
   type: string // network | system | usb | file
@@ -32,7 +32,13 @@ export class PrintError extends Error {
 }
 
 /** Resolves only when the ticket was handed to the printer; otherwise throws PrintError. */
-export function sendToPrinter(p: PrinterConfig, data: Buffer, meta: { name: string; text: string }): Promise<void> {
+export async function sendToPrinter(p: PrinterConfig, data: Buffer, meta: { name: string; text: string }): Promise<Proof> {
+  return (await send(p, data, meta)) === true ? 'checked' : 'sent'
+}
+/** sent: the printer or its queue took the data. checked: it also answered that it had printed it. Neither proves paper is in someone's hand. */
+export type Proof = 'sent' | 'checked'
+
+function send(p: PrinterConfig, data: Buffer, meta: { name: string; text: string }): Promise<unknown> {
   switch (p.type) {
     case 'network':
       return sendNetwork(p, data)
@@ -79,7 +85,7 @@ const CONNECT_ERRORS: Record<string, string> = {
   EHOSTDOWN: 'The printer is switched off or disconnected',
 }
 
-export async function sendNetwork(p: PrinterConfig, data: Buffer): Promise<void> {
+export async function sendNetwork(p: PrinterConfig, data: Buffer): Promise<boolean> {
   const socket = new net.Socket()
   socket.setNoDelay(true)
   let broken: Error | null = null
@@ -161,17 +167,19 @@ export async function sendNetwork(p: PrinterConfig, data: Buffer): Promise<void>
 
     if (talks) {
       // Wait until the ticket is really on paper, then look for a mid-ticket problem.
-      await ask(GS_R_PAPER, 3000)
+      const answered = (await ask(GS_R_PAPER, 3000)) !== null
       const problem = problemIn(await status(DLE_EOT_OFFLINE, 800), null)
       if (problem) throw new PrintError(`${problem}. The ticket may be incomplete`, true)
       if (broken) throw new PrintError('The connection to the printer was lost while printing', true)
       await close(1500)
+      return answered
     } else {
       // The printer cannot report back. A clean close is the best sign available.
       const before = broken
       await close(1500)
       if (before || (broken as NodeJS.ErrnoException | null)?.code)
         throw new PrintError('The connection to the printer was lost while printing', true)
+      return false
     }
   } finally {
     socket.destroy()

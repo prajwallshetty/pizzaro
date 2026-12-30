@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs'
 import { migrate } from '../scripts/postgres.mjs'
 import { importImages } from '../lib/server/images'
 import { backupNow } from '../lib/server/backup'
@@ -14,18 +13,10 @@ import { printNext } from './worker'
 // slow down billing and no browser is involved. It also makes the daily backup
 // and keeps the cloud copy up to date.
 
-// The agent's database is far away, so it asks less often.
-const POLL_MS = process.argv.includes('--agent') ? 1000 : 200
-// Online, two programs share this work: the server does the housekeeping, and
-// "--agent" runs on a computer in the shop, next to the printers, and only prints.
-const agent = process.argv.includes('--agent')
-if (agent && existsSync('.env')) process.loadEnvFile('.env')
-if (agent && !process.env.DATABASE_URL) {
-  console.error('Set DATABASE_URL to the cloud database, in the file .env or in the environment.')
-  process.exit(1)
-}
-const prints = agent || process.env.POS_ONLINE !== '1'
-const house = !agent
+const POLL_MS = 200
+// Online, the server only does the housekeeping: printing is done by the print
+// agent in the shop, which talks to the server over HTTPS.
+const prints = process.env.POS_ONLINE !== '1'
 const db = getDb()
 const url = process.env.DATABASE_URL!
 const cloud = process.env.CLOUD_DATABASE_URL
@@ -84,8 +75,8 @@ async function syncCloud() {
   await pushChanges(url, cloud)
   await heartbeat(db, 'cloud_last_sync')
 }
-if (house && !cloud) await setSync(url, false)
-if (house) await importImages(db).catch((e) => logError('pictures', e))
+if (!cloud) await setSync(url, false)
+await importImages(db).catch((e) => logError('pictures', e))
 
 const loops = [
   ...(prints ? [every(2000, 'print', async () => {
@@ -93,11 +84,9 @@ const loops = [
     await sweep(db)
     await openLanes()
   })] : []),
-  ...(house ? [
-    every(60 * 60 * 1000, 'backup', async () => backupNow(url, (await getSettings(db)).backup)),
-    every(5 * 60 * 1000, 'day report', () => closeDays(db)),
-    ...(cloud ? [every(15_000, 'cloud', syncCloud)] : []),
-  ] : []),
+  every(60 * 60 * 1000, 'backup', async () => backupNow(url, (await getSettings(db)).backup)),
+  every(5 * 60 * 1000, 'day report', () => closeDays(db)),
+  ...(cloud ? [every(15_000, 'cloud', syncCloud)] : []),
 ]
 console.log(prints ? '[print] service started' : '[service] started; printing is done by the print agent in the shop')
 

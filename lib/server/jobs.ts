@@ -73,14 +73,14 @@ const dbNow = async (db: DB) => (await db.$queryRaw<[{ now: Date }]>`SELECT now(
  * change is atomic, so a job is only ever taken once. Tickets of one order stay
  * in order: a change is not printed before the ticket it changes.
  */
-export async function claimNext(db: DB, printerId: number | null, at?: Date): Promise<ClaimedJob | null> {
+export async function claimNext(db: DB, printerId: number | null, at?: Date, deviceId: number | null = null): Promise<ClaimedJob | null> {
   // The database's clock by default: the computer that prints may not agree with the server's.
   const now = at ?? (await dbNow(db))
   const rows = await db.$queryRaw<ClaimedJob[]>`
-    UPDATE "PrintJob" SET status = 'printing', attempts = attempts + 1, "claimedAt" = ${now}
+    UPDATE "PrintJob" SET status = 'printing', attempts = attempts + 1, "claimedAt" = ${now}, "deviceId" = ${deviceId}, proof = ''
     WHERE id = (
       SELECT j.id FROM "PrintJob" j
-      WHERE j.status = 'queued' AND j."dueAt" <= ${now} AND j."printerId" IS NOT DISTINCT FROM ${printerId}::int
+      WHERE j.status = 'queued' AND j."dueAt" <= ${now} AND j."restaurantId" = COALESCE((SELECT value #>> '{}' FROM "Setting" WHERE id = 'outlet'), '') AND j."printerId" IS NOT DISTINCT FROM ${printerId}::int
         AND NOT EXISTS (SELECT 1 FROM "PrintJob" e WHERE e."orderId" = j."orderId" AND e.kind = j.kind
           AND e."printerId" IS NOT DISTINCT FROM j."printerId" AND e.id < j.id AND e.status IN ('queued', 'printing'))
       ORDER BY j.id LIMIT 1 FOR UPDATE SKIP LOCKED)
@@ -88,8 +88,8 @@ export async function claimNext(db: DB, printerId: number | null, at?: Date): Pr
   return rows[0] ?? null
 }
 
-export const markPrinted = (db: DB, id: number) =>
-  db.printJob.update({ where: { id }, data: { status: 'printed', error: null, printedAt: new Date() } })
+export const markPrinted = (db: DB, id: number, proof: 'sent' | 'checked' = 'sent') =>
+  db.printJob.update({ where: { id }, data: { status: 'printed', error: null, printedAt: new Date(), proof } })
 
 export async function markFailed(db: DB, job: ClaimedJob, error: string, uncertain: boolean) {
   const delay = RETRY_DELAYS[job.attempts - 1]
@@ -129,7 +129,7 @@ export async function retryJob(db: Tx, id: number): Promise<boolean> {
 export async function acknowledgeJob(db: Tx, id: number, didPrint: boolean) {
   await db.printJob.updateMany({
     where: { id, status: didPrint ? 'uncertain' : { in: ['failed', 'uncertain'] } },
-    data: { acknowledged: true, ...(didPrint && { status: 'printed' as const }) },
+    data: { acknowledged: true, ...(didPrint && { status: 'printed' as const, proof: 'seen' }) },
   })
 }
 
@@ -174,7 +174,7 @@ const include = { order: { select: { orderNo: true } }, printer: { select: { nam
 type Loaded = Prisma.PrintJobGetPayload<{ include: typeof include }>
 const toDTO = (j: Loaded): JobDTO => ({
   id: j.id, orderId: j.orderId, orderNo: j.order?.orderNo ?? null, printer: j.printer?.name ?? null, kind: j.kind,
-  status: j.status, isReprint: j.isReprint, attempts: j.attempts, error: j.error, when: formatWhen(j.createdAt),
+  status: j.status, proof: j.proof, isReprint: j.isReprint, attempts: j.attempts, error: j.error, when: formatWhen(j.createdAt),
 })
 export const jobsForOrder = async (db: Tx, orderId: number) =>
   (await db.printJob.findMany({ where: { orderId }, include, orderBy: { id: 'asc' } })).map(toDTO)

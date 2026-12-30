@@ -8,7 +8,8 @@ import { DEFAULT_SETTINGS, printerSchema, settingsSchema } from '../../settings'
 import { formatWhen } from '../../time'
 import { ROLES, type Role } from '../../types'
 import { addDevice, hashPin, login, logout, pinMatches, startSession } from '../auth'
-import { trusted } from '../device'
+import { addDevice as addAgent, askScan, foundByAgents, overview, revokeDevice } from '../agents'
+import { isOnline, trusted } from '../device'
 import { backupNow, listBackups } from '../backup'
 import { audit, getSettings, inTx, isUniqueError, type Tx } from '../db'
 import { enqueue } from '../jobs'
@@ -45,7 +46,7 @@ export const admin = {
     const u = await db.user.findFirst({ where: { name: { equals: input.name.trim(), mode: 'insensitive' }, active: true } })
     return { home: home(await login(db, u?.id ?? 0, input.pin, input.key)) }
   }),
-  'auth.device': query('public', z.object({ key: z.string().max(200) }), async ({ input }) => addDevice(input.key)),
+  'auth.device': query('public', z.object({ key: z.string().max(200) }), async ({ db, input }) => addDevice(db, input.key)),
   'auth.logout': query('public', none, async ({ db }) => logout(db)),
   'setup.run': command('public', z.object({ shopName: text(60).min(1, 'Enter the shop name'), address: text(200), phone: text(40), gstin: settingsSchema.shape.shop.shape.gstin, name: text(40).min(1, 'Enter your name'), pin }), async ({ db, input: x }) =>
     inTx(db, async (tx) => {
@@ -125,6 +126,7 @@ export const admin = {
     }),
   ),
   'backup.now': command('settings', none, async ({ db, user }) => {
+    if (process.env.VERCEL) throw new AppError(409, 'NO_DISK', 'On Vercel, backups are made by your database provider. Switch them on there.')
     await backupNow(process.env.DATABASE_URL!, (await getSettings(db)).backup)
     await audit(db, user, 'backup', 'Backup made by hand')
   }),
@@ -137,7 +139,19 @@ export const admin = {
   }),
 
   'printers.list': query('settings', none, async ({ db }) => db.printer.findMany({ orderBy: { id: 'asc' } })),
-  'printers.detect': query('settings', none, async () => listPrinters()),
+  // Online, the server cannot see any printer: the agents say what they can see.
+  'printers.detect': query('settings', none, async ({ db }) => ({ ...(isOnline() ? { system: [], usb: [], platform: 'win32' } : await listPrinters()), online: isOnline(), agents: await foundByAgents(db) })),
+  'printers.scan': command('settings', none, async ({ db }) => askScan(db)),
+  'devices.overview': query('settings', none, async ({ db }) => ({ ...(await overview(db)), online: isOnline() })),
+  'devices.add': command('settings', z.object({ name: text(40).min(1, 'Enter a name') }), async ({ db, input, user }) => {
+    const d = await addAgent(db, input.name)
+    await audit(db, user, 'device.add', `Print computer ${input.name} added`)
+    return d
+  }),
+  'devices.revoke': command('settings', z.object({ id }), async ({ db, input, user }) => {
+    await revokeDevice(db, input.id)
+    await audit(db, user, 'device.revoke', `Print computer ${input.id} removed`)
+  }),
   'printers.save': command('settings', printerSchema, async ({ db, input: { id: pid, ...data }, user }) =>
     inTx(db, async (tx) => {
       if (data.isDefault) await tx.printer.updateMany({ where: { use: data.use }, data: { isDefault: false } })

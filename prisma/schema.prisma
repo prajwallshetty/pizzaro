@@ -125,6 +125,33 @@ model Image {
   data Bytes
 }
 
+/// A computer running the print agent.
+model PrintDevice {
+  id             Int       @id @default(autoincrement())
+  name           String
+  restaurantId   String
+  pairHash       String?   @unique
+  pairExpiresAt  DateTime? @db.Timestamptz(3)
+  secretHash     String?   @unique
+  tokenHash      String?   @unique
+  tokenExpiresAt DateTime? @db.Timestamptz(3)
+  revokedAt      DateTime? @db.Timestamptz(3)
+  lastSeenAt     DateTime? @db.Timestamptz(3)
+  version        String    @default("")
+  platform       String    @default("")
+  found          Json?
+  status         Json?
+  errors         Json?
+  scanWanted     Boolean   @default(false)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+}
+
+model LoginAttempt {
+  key         String   @id
+  wrong       Int      @default(0)
+  lockedUntil DateTime @default(dbgenerated("'epoch'::timestamptz")) @db.Timestamptz(3)
+}
+
 model Setting {
   id    String @id
   value Json
@@ -486,6 +513,7 @@ model Printer {
   itemWise    Boolean    @default(false)
   isDefault   Boolean    @default(false)
   active      Boolean    @default(true)
+  deviceId    Int? // the computer it is attached to; empty: whichever agent asks first
   categories  Category[]
   products    Product[]
   jobs        PrintJob[]
@@ -512,6 +540,9 @@ model PrintJob {
   claimedAt    DateTime?   @db.Timestamptz(3)
   printedAt    DateTime?   @db.Timestamptz(3)
   acknowledged Boolean     @default(false)
+  deviceId     Int?
+  restaurantId String      @default("") // set by the database
+  proof        String      @default("") // sent | checked | seen
 
   @@index([status, dueAt])
   @@index([orderId])

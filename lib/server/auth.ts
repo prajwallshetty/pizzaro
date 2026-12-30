@@ -28,17 +28,18 @@ export async function pinMatches(stored: string, pin: string) {
 }
 
 /** Slows down guessing: five wrong PINs lock that name (or approvals) for a minute, then longer. */
-const tries = new Map<string, { wrong: number; until: number }>()
-async function guarded<T>(key: string, check: () => Promise<T | null>): Promise<T> {
-  const t = tries.get(key) ?? { wrong: 0, until: 0 }
-  if (Date.now() < t.until) throw new AppError(429, 'LOCKED', 'Too many wrong PINs. Wait a minute and try again.')
-  // Counted before the check, so many tries at once do not slip through.
-  t.wrong++
-  if (t.wrong % 5 === 0) t.until = Date.now() + 60_000 * Math.min(60, 2 ** (t.wrong / 5 - 1))
-  tries.set(key, t)
+async function guarded<T>(db: DB, key: string, check: () => Promise<T | null>): Promise<T> {
+  // Counted before the check, in one statement, so many tries at once do not slip through,
+  // whichever copy of the server they reach.
+  await db.loginAttempt.createMany({ data: { key }, skipDuplicates: true })
+  const counted = await db.$executeRaw`
+    UPDATE "LoginAttempt" SET wrong = wrong + 1, "lockedUntil" = CASE WHEN (wrong + 1) % 5 = 0
+      THEN now() + LEAST(60, power(2, (wrong + 1) / 5 - 1)) * interval '1 minute' ELSE "lockedUntil" END
+    WHERE key = ${key} AND "lockedUntil" <= now()`
+  if (!counted) throw new AppError(429, 'LOCKED', 'Too many wrong PINs. Wait a minute and try again.')
   const ok = await check()
   if (ok === null) throw new AppError(401, 'WRONG_PIN', 'Wrong PIN.')
-  tries.delete(key)
+  await db.loginAttempt.deleteMany({ where: { key } })
   return ok
 }
 
@@ -49,12 +50,12 @@ export async function login(db: DB, userId: number, pin: string, key: string) {
   const wanted = process.env.POS_CLOUD_KEY
   if (isCloudView()) {
     if (!wanted) throw new AppError(403, 'NO_KEY', 'POS_CLOUD_KEY is not set on the cloud server.')
-    await guarded('cloud', async () => (sha(key) === sha(wanted) ? true : null))
+    await guarded(db, 'cloud', async () => (sha(key) === sha(wanted) ? true : null))
   }
   const user = await db.user.findFirst({ where: { id: userId, active: true } })
   if (!user) throw new AppError(404, 'NOT_FOUND', 'This account is not active.')
   try {
-    await guarded(`user:${user.id}`, async () => ((await pinMatches(user.pinHash, pin)) ? true : null))
+    await guarded(db, `user:${user.id}`, async () => ((await pinMatches(user.pinHash, pin)) ? true : null))
   } catch (e) {
     if (!isCloudView()) await audit(db, user, 'login.failed', `Wrong PIN for ${user.name}`, { detail: await device() })
     throw e
@@ -70,7 +71,7 @@ async function device() {
   const agent = h.get('user-agent') ?? ''
   const [, os] = /(Android|iPhone|iPad|Windows|Mac OS|Linux)/.exec(agent) ?? []
   const [, browser] = /(Edg|Firefox|Chrome|Safari)/.exec(agent) ?? []
-  return { device: [browser === 'Edg' ? 'Edge' : browser, os].filter(Boolean).join(' on ') || 'Unknown', address: h.get('x-pos-address') ?? '' }
+  return { device: [browser === 'Edg' ? 'Edge' : browser, os].filter(Boolean).join(' on ') || 'Unknown', address: h.get('x-pos-address') ?? (isOnline() ? h.get('x-forwarded-for')?.split(',')[0] : '') ?? '' }
 }
 
 export async function startSession(db: Tx, userId: number) {
@@ -100,9 +101,9 @@ export async function sessionUser(db: DB = getDb()): Promise<SessionUser | null>
 }
 
 /** Lets a new phone or computer in. Wrong keys are slowed down like wrong PINs. */
-export async function addDevice(key: string) {
+export async function addDevice(db: DB, key: string) {
   if (!isOnline()) return
-  await guarded('device', async () => (rightKey(key) ? true : null)).catch((e) => {
+  await guarded(db, 'device', async () => (rightKey(key) ? true : null)).catch((e) => {
     throw e.code === 'WRONG_PIN' ? new AppError(401, 'WRONG_KEY', 'Wrong access key.') : e
   })
   await trustDevice()
@@ -113,7 +114,7 @@ export async function approver(db: DB, user: SessionUser, perm: Perm, pin: strin
   if (can(user, perm)) return user
   if (!pin) return null
   const { permissions } = await getSettings(db)
-  return guarded(`approve:${user.id}`, async () => {
+  return guarded(db, `approve:${user.id}`, async () => {
     const people = (await db.user.findMany({ where: { active: true } })).filter((u) => can({ perms: permsOf(u.role, permissions) }, perm))
     for (const p of people) if (await pinMatches(p.pinHash, pin)) return { id: p.id, name: p.name }
     return null

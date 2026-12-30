@@ -25,6 +25,7 @@ ESC/POS printers <--TCP / USB / spooler-- local service --'                  '--
 | `lib/server/stock.ts`, `register.ts`, `reports.ts` | Stock, shifts and cash, reports |
 | `lib/server/actions/` | Everything the screens can ask for |
 | `lib/print/` | Ticket layouts, ESC/POS encoding, connections |
+| `agent/`, `lib/server/agents.ts` | Print agent for a shop computer, and what it talks to |
 | `lib/server/jobs.ts` | Print queue states |
 | `lib/server/copy.ts`, `backup.ts`, `sync.ts` | Backup, restore, cloud copy |
 
@@ -68,7 +69,7 @@ A failure before any byte is sent is safe to retry. After that, nobody can know 
 
 ## Decisions
 
-- **Or all online** (`POS_ONLINE=1`): the same code on a server with a cloud database. Only the print agent stays in the shop, and takes jobs from the database. A new device needs the access key once, because a PIN alone is too short for the open internet.
+- **Or all online** (`POS_ONLINE=1`): the same code on a server with a cloud database. Only the print agent stays in the shop, and takes jobs from the server over HTTPS ([printing.md](printing.md)). A new device needs the access key once, because a PIN alone is too short for the open internet.
 - **PostgreSQL in the box** (`embedded-postgres`): the shop installs one thing, and the same schema works in the cloud.
 - **Cancel or refund**: cancelling is possible while the bill's shift is open, because the drawer has not been counted yet. Later corrections are refunds, dated on the day they happen, so closed days never change.
 - **Food already made**: cancelling or refunding asks. If it was made, its ingredients stay used.

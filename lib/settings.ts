@@ -160,6 +160,8 @@ export const printerSchema = z
     itemWise: z.boolean(),
     isDefault: z.boolean(),
     active: z.boolean(),
+    /** The print computer it is attached to. */
+    deviceId: z.number().int().positive().nullable().default(null),
   })
   .superRefine((p, ctx) => {
     const need = { network: p.host, usb: p.device, system: p.systemName, file: 'ok' }[p.type]

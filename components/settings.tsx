@@ -273,7 +273,7 @@ function System({ version, s, set }: { version: string; s: Settings; set: Set })
   )
 }
 
-const NEW: PrinterInput = { id: null, name: '', use: 'kitchen', type: 'network', host: '', port: 9100, device: '', systemName: '', columns: 48, checkStatus: true, itemWise: false, isDefault: false, active: true }
+const NEW: PrinterInput = { id: null, name: '', use: 'kitchen', type: 'network', host: '', port: 9100, device: '', systemName: '', columns: 48, checkStatus: true, itemWise: false, isDefault: false, active: true, deviceId: null }
 
 function Printers() {
   const { data, reload } = useAction('printers.list', {})
@@ -313,6 +313,10 @@ function PrinterForm({ first, onClose, onDone }: { first: PrinterInput; onClose:
   const found = useAction('printers.detect', {})
   const { busy, submit } = useSubmit()
   const windows = found.data?.platform === 'win32'
+  const agents = found.data?.agents ?? []
+  // Online, the lists come from the print computers; otherwise from this one.
+  const seen = found.data && (found.data.online ? agents.filter((a) => !p.deviceId || a.id === p.deviceId).map((a) => a.found) : [{ system: found.data.system, usb: found.data.usb, network: [] as string[] }])
+  const list = (k: 'system' | 'usb' | 'network') => [...new Set(seen?.flatMap((f) => f[k]) ?? [])]
   return (
     <Dialog open onClose={onClose} title={p.id ? `Edit ${first.name}` : 'Add printer'}>
       <form className="space-y-4 overflow-y-auto p-6" onSubmit={async (e) => (e.preventDefault(), (await submit(async () => {
@@ -322,12 +326,14 @@ function PrinterForm({ first, onClose, onDone }: { first: PrinterInput; onClose:
       }, p.active ? 'Printer saved. A test ticket is on its way.' : 'Printer saved')) && onDone())}>
         <Field label="Name" hint="For example: Tandoor, Bar, Counter"><Input required maxLength={40} value={p.name} onChange={(e) => set({ name: e.target.value })} /></Field>
         <Field label="Connection"><Segmented label="Connection" value={p.type} onChange={(type) => set({ type })} options={[{ value: 'network', label: 'Network (LAN)' }, { value: 'system', label: windows ? 'USB or installed' : 'Installed' }, ...(windows ? [] : [{ value: 'usb' as const, label: 'USB' }]), { value: 'file', label: 'File' }]} /></Field>
-        {p.type === 'network' && <div className="grid grid-cols-[1fr_7rem] gap-3"><Field label="IP address" hint="Print the printer's self-test page to find it, and keep it fixed in the router"><Input required placeholder="192.168.1.50" value={p.host} onChange={(e) => set({ host: e.target.value.trim() })} /></Field><Field label="Port"><Input inputMode="numeric" value={p.port} onChange={(e) => set({ port: Number(e.target.value.replace(/\D/g, '')) })} /></Field></div>}
+        {found.data?.online && p.type !== 'file' && <Field label="Computer that prints it" hint={agents.length ? 'A USB printer only works on the computer it is plugged into' : 'Add the computer on the Printers screen first'}><Select value={p.deviceId ?? ''} onChange={(e) => set({ deviceId: Number(e.target.value) || null })}><option value="">Any print computer</option>{agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>}
+        {p.type === 'network' && <datalist id="found-printers">{list('network').map((h) => <option key={h} value={h} />)}</datalist>}
+        {p.type === 'network' && <div className="grid grid-cols-[1fr_7rem] gap-3"><Field label="IP address" hint="Print the printer's self-test page to find it, and keep it fixed in the router"><Input required list="found-printers" placeholder="192.168.1.50" value={p.host} onChange={(e) => set({ host: e.target.value.trim() })} /></Field><Field label="Port"><Input inputMode="numeric" value={p.port} onChange={(e) => set({ port: Number(e.target.value.replace(/\D/g, '')) })} /></Field></div>}
         {(p.type === 'system' || p.type === 'usb') && (
           <div className="flex items-end gap-2">
             {p.type === 'system'
-              ? <Field label="Printer" className="flex-1"><Select required value={p.systemName} onChange={(e) => set({ systemName: e.target.value })}><option value="" disabled>{found.data ? (found.data.system.length ? 'Choose' : 'None found on this computer') : 'Looking…'}</option>{[...new Set([...(found.data?.system ?? []), p.systemName])].filter(Boolean).map((n) => <option key={n}>{n}</option>)}</Select></Field>
-              : <Field label="USB device" className="flex-1"><Select required value={p.device} onChange={(e) => set({ device: e.target.value })}><option value="" disabled>{found.data ? (found.data.usb.length ? 'Choose' : 'None plugged in') : 'Looking…'}</option>{[...new Set([...(found.data?.usb ?? []), p.device])].filter(Boolean).map((n) => <option key={n}>{n}</option>)}</Select></Field>}
+              ? <Field label="Printer" className="flex-1"><Select required value={p.systemName} onChange={(e) => set({ systemName: e.target.value })}><option value="" disabled>{found.data ? (list('system').length ? 'Choose' : 'None found') : 'Looking…'}</option>{[...new Set([...list('system'), p.systemName])].filter(Boolean).map((n) => <option key={n}>{n}</option>)}</Select></Field>
+              : <Field label="USB device" className="flex-1"><Select required value={p.device} onChange={(e) => set({ device: e.target.value })}><option value="" disabled>{found.data ? (list('usb').length ? 'Choose' : 'None plugged in') : 'Looking…'}</option>{[...new Set([...list('usb'), p.device])].filter(Boolean).map((n) => <option key={n}>{n}</option>)}</Select></Field>}
             <Button size="icon" variant="outline" aria-label="Look again" onClick={() => void found.reload()}><RefreshCw /></Button>
           </div>
         )}

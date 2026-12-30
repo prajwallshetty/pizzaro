@@ -3,7 +3,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react'
 
 /** Which tables matter to which actions, by the first part of the action's name. */
 const WATCH: Record<string, string[]> = {
-  print: ['PrintJob', 'Printer'], orders: ['Order', 'Kot', 'PrintJob'], kitchen: ['Order', 'Kot'], register: ['Shift', 'CashMove', 'Expense', 'Order', 'PartyPayment'],
+  print: ['PrintJob', 'Printer'], orders: ['Order', 'Kot', 'PrintJob'], kitchen: ['Order', 'Kot'], devices: ['PrintJob', 'Printer', 'PrintDevice'], register: ['Shift', 'CashMove', 'Expense', 'Order', 'PartyPayment'],
   expenses: ['Expense'], recurring: ['Expense', 'RecurringExpense'], customers: ['Customer', 'Order', 'JournalEntry', 'Share'], quotes: ['Quote', 'Setting'], accounts: ['JournalEntry', 'Account'], payments: ['PartyPayment'],
   attendance: ['Attendance', 'Employee', 'Holiday'], employees: ['Employee', 'WorkShift', 'Holiday'], payroll: ['Payslip', 'PartyPayment', 'Attendance', 'Employee'], dashboard: ['Feedback', 'Order', 'Shift', 'CashMove', 'Expense', 'Stock'], menu: ['Category', 'Product', 'Modifier', 'Offer'], inventory: ['Stock'],
 }
@@ -13,6 +13,7 @@ const watchers = new Set<() => void>()
 let socket: WebSocket | null = null
 let connected = false
 let retry: ReturnType<typeof setTimeout> | undefined
+let wait = 2500
 const setConnected = (on: boolean) => {
   if (connected === on) return
   connected = on
@@ -22,7 +23,7 @@ function open() {
   if (socket || !listeners.size) return
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/live`)
   socket = ws
-  ws.onopen = () => setConnected(true)
+  ws.onopen = () => ((wait = 2500), setConnected(true))
   ws.onmessage = (e) => {
     const tables: string[] = JSON.parse(e.data)
     listeners.forEach((l) => l(tables))
@@ -31,7 +32,8 @@ function open() {
     socket = null
     setConnected(false)
     clearTimeout(retry)
-    retry = setTimeout(open, 5000)
+    // Where there is no live connection (Vercel), ask ever more rarely.
+    retry = setTimeout(open, (wait = Math.min(wait * 2, 300_000)))
   }
 }
 

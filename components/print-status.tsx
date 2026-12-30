@@ -22,7 +22,8 @@ const STATUS: Record<JobDTO['status'], [string, Tone]> = {
   queued: ['Waiting', 'neutral'], printing: ['Printing', 'blue'], printed: ['Printed', 'good'], failed: ['Failed', 'bad'], uncertain: ['Check printer', 'warn'], cancelled: ['Not needed', 'neutral'],
 }
 export const JobBadge = ({ job }: { job: JobDTO }) => {
-  const [label, tone] = STATUS[job.status]
+  // "Printed" only when the printer said so, or a person saw it.
+  const [label, tone]: [string, Tone] = job.status === 'printed' && job.proof === 'sent' ? ['Sent to printer', 'good'] : STATUS[job.status]
   return <Badge tone={job.status === 'queued' && job.error ? 'warn' : tone}>{job.status === 'printed' && <Check />}{job.status === 'queued' && job.error ? 'Retrying' : label}</Badge>
 }
 
