@@ -24,7 +24,7 @@ if (agent && !process.env.DATABASE_URL) {
   console.error('Set DATABASE_URL to the cloud database, in the file .env or in the environment.')
   process.exit(1)
 }
-const prints = agent || process.env.POS_ONLINE !== '1'
+const prints = true
 const house = !agent
 const db = getDb()
 const url = process.env.DATABASE_URL!

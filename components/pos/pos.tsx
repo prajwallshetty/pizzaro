@@ -13,7 +13,7 @@ import { errorCode, useAction, useSubmit } from '../hooks'
 import { JobBadge, usePrintStatus } from '../print-status'
 import { PrinterPill } from '../shell'
 import { BillCustomer, ShareBill } from '../share'
-import { Button } from '../ui/button'
+import { Button, buttonVariants } from '../ui/button'
 import { Badge, Empty, Veg } from '../ui/card'
 import { Dialog } from '../ui/dialog'
 import { Field, Input, MoneyInput, Segmented } from '../ui/form'
@@ -410,6 +410,7 @@ function LastBill({ order, onChange, onDone }: { order: OrderDTO; onChange: (o: 
           <p className="text-sm">{TYPE_LABEL[order.type]}{order.tableName && `, table ${order.tableName}`}</p>
         </div>
         {jobs}
+        <a href={`/print/${order.id}?kind=kot`} target="_blank" rel="noreferrer" className={buttonVariants({ variant: 'outline', className: 'w-full' })}><Printer /> Print KOT in browser</a>
       </div>
     )
   const print = (kind: 'receipt' | 'kot', done: string) => submit(() => call('orders.print', { kind, orderId: order.id }), done).then(reload)
@@ -425,6 +426,8 @@ function LastBill({ order, onChange, onDone }: { order: OrderDTO; onChange: (o: 
       <div className="grid grid-cols-2 gap-2">
         <Button variant="outline" disabled={busy} onClick={() => print('receipt', 'Bill sent to the printer')}><Printer /> Customer bill</Button>
         <Button variant="outline" disabled={busy} onClick={() => print('kot', 'KOT sent to the printer again')}><RotateCcw /> KOT again</Button>
+        <a href={`/print/${order.id}`} target="_blank" rel="noreferrer" className={buttonVariants({ variant: 'outline' })}><Printer /> Print bill (browser)</a>
+        <a href={`/print/${order.id}?kind=kot`} target="_blank" rel="noreferrer" className={buttonVariants({ variant: 'outline' })}><Printer /> Print KOT (browser)</a>
       </div>
       {jobs}
       <BillCustomer order={order} onChange={onChange} />
