@@ -76,6 +76,10 @@ These are the usual permissions; a super admin can change them.
 | Kitchen staff | Kitchen screen, sold-out marks |
 | Inventory manager | Inventory |
 
+## Install it as an app
+
+**Install** (on the sign-in screen and at the top of the menu) puts PIZZARO POS on the desktop or home screen with its own window. The program still has to be running on the shop computer. Browsers install only from `localhost` or an https address; a tablet on the shop's plain `http://192.168...` address can only make a shortcut.
+
 ## After a bill
 
 The screen shows the invoice, the total and the payment. Everything below it is optional; *New order*, or tapping the next product, skips it.

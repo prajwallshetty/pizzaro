@@ -5,6 +5,7 @@ import { call } from '@/lib/client'
 import { ROLE_LABEL, type Role } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { useSubmit } from './hooks'
+import { InstallButton } from './install'
 import { Button } from './ui/button'
 import { Field, Input } from './ui/form'
 
@@ -72,6 +73,7 @@ export function LoginForm({ people, logo }: { people: Person[] | null; logo: str
             )}
           </>
         )}
+        <InstallButton className="mx-auto mt-5 px-5" />
       </div>
     </main>
   )

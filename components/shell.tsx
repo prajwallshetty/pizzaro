@@ -11,6 +11,7 @@ import { can, type Perm } from '@/lib/perms'
 import { ROLE_LABEL, type Role } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { useAction, useSubmit } from './hooks'
+import { InstallButton } from './install'
 import { PrintAlerts, PrintStatusProvider, usePrintStatus } from './print-status'
 import { Button } from './ui/button'
 import { Dialog } from './ui/dialog'
@@ -49,11 +50,15 @@ export function Shell({ user, shop, logo, cloud, children }: { user: User; shop:
           <img src={logo || '/brand/logo.png'} alt={logo ? shop : 'PIZZARO POS'} className={cn('mx-auto max-h-24 w-40 object-contain', slim && 'lg:hidden')} />
           {slim && <img src={logo || '/brand/mark.png'} alt="" className="mx-auto hidden size-12 object-contain lg:block" />}
         </Link>
-        {can(user, 'pos') && !cloud && (
-          <Link href="/pos?new=1" title="New order" className="flex h-11 shrink-0 items-center justify-center gap-2 rounded-full border font-bold hover:bg-muted">
-            <Plus className="size-4" /> <span className={cn(slim && 'lg:sr-only')}>New order</span>
-          </Link>
-        )}
+        {/* Side by side, so both stay on screen on a short display. */}
+        <div className={cn('flex shrink-0 gap-2 empty:hidden', slim && 'lg:flex-col')}>
+          {can(user, 'pos') && !cloud && (
+            <Link href="/pos?new=1" title="New order" className={cn('flex h-11 flex-auto shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border text-sm font-bold hover:bg-muted', slim && 'lg:flex-none')}>
+              <Plus className="size-4" /> <span className={cn(slim && 'lg:sr-only')}>New order</span>
+            </Link>
+          )}
+          <InstallButton slim={slim} className={cn('flex-auto text-sm', slim && 'lg:flex-none')} />
+        </div>
         <nav className="flex flex-1 flex-col gap-0.5" aria-label="Main">
           {NAV.filter((n) => can(user, n.perm) && !(cloud && ['/pos', '/kitchen', '/settings'].includes(n.href))).map((n) => (
             <Link
@@ -73,7 +78,7 @@ export function Shell({ user, shop, logo, cloud, children }: { user: User; shop:
         <div className="no-print flex items-center gap-3 px-3 pt-3 lg:hidden">
           <Button variant="outline" size="icon" aria-label="Open menu" onClick={() => setOpen(true)}><MenuIcon /></Button>
           <img src={logo || '/brand/logo.png'} alt={logo ? shop : 'PIZZARO POS'} className="h-11 max-w-36 object-contain" />
-          <span className="flex-1" />
+          <span className={cn('flex-auto text-sm', slim && 'lg:flex-none')} />
           {!cloud && <PrinterPill />}
         </div>
         <main className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3 lg:p-4">
