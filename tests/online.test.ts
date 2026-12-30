@@ -3,7 +3,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { restoreFrom, backupTo } from '@/lib/server/backup'
-import { rightKey } from '@/lib/server/device'
 import { importImages, readImage, saveImage } from '@/lib/server/images'
 import { newDb } from './helpers'
 
@@ -35,11 +34,5 @@ describe('online mode', () => {
     expect(await readImage(db, '../../etc/passwd')).toBeNull()
     delete process.env.POS_DATA_DIR
     await db.$disconnect()
-  })
-  it('lets a device in only with the access key', () => {
-    expect(rightKey('anything')).toBe(false) // none set
-    process.env.POS_ACCESS_KEY = 'a-long-random-access-key'
-    expect([rightKey('a-long-random-access-key'), rightKey('wrong'), rightKey('')]).toEqual([true, false, false])
-    delete process.env.POS_ACCESS_KEY
   })
 })

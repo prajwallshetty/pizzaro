@@ -4,7 +4,7 @@ import { cookies, headers } from 'next/headers'
 import { AppError } from '../errors'
 import { can, permsOf, type Perm } from '../perms'
 import type { Role } from '../types'
-import { isOnline, rightKey, trustDevice, trusted } from './device'
+import { isOnline } from './device'
 import { audit, getDb, getSettings, type Actor, type DB, type Tx } from './db'
 
 // Everyone signs in with their name and a PIN. A manager's PIN can also approve
@@ -46,7 +46,6 @@ async function guarded<T>(db: DB, key: string, check: () => Promise<T | null>): 
 export type SessionUser = { id: number; name: string; role: Role; perms: Perm[] }
 
 export async function login(db: DB, userId: number, pin: string, key: string) {
-  if (!(await trusted())) throw new AppError(403, 'NEW_DEVICE', 'Add this device with the access key first.')
   const wanted = process.env.POS_CLOUD_KEY
   if (isCloudView()) {
     if (!wanted) throw new AppError(403, 'NO_KEY', 'POS_CLOUD_KEY is not set on the cloud server.')
@@ -98,15 +97,6 @@ export async function sessionUser(db: DB = getDb()): Promise<SessionUser | null>
   const s = await db.session.findUnique({ where: { id: sha(token) }, include: { user: true } })
   if (!s || s.expiresAt < new Date() || !s.user.active) return null
   return { id: s.user.id, name: s.user.name, role: s.user.role, perms: permsOf(s.user.role, (await getSettings(db)).permissions) }
-}
-
-/** Lets a new phone or computer in. Wrong keys are slowed down like wrong PINs. */
-export async function addDevice(db: DB, key: string) {
-  if (!isOnline()) return
-  await guarded(db, 'device', async () => (rightKey(key) ? true : null)).catch((e) => {
-    throw e.code === 'WRONG_PIN' ? new AppError(401, 'WRONG_KEY', 'Wrong access key.') : e
-  })
-  await trustDevice()
 }
 
 /** Who allows this: the user, or the manager whose PIN was typed. */

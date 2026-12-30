@@ -146,6 +146,10 @@ export function OrderDialog({ id, reasons, cloud, onClose }: { id: number; reaso
               {(unpaid || (o.status === 'confirmed' && o.shiftOpen && !o.refunded)) && <Button variant="danger-outline" onClick={() => setMode('cancel')}><XCircle /> Cancel</Button>}
             </div>
           )}
+          <div className="grid grid-cols-2 gap-2">
+            <a href={`/print/${o.id}`} target="_blank" rel="noreferrer" className={buttonVariants({ variant: 'outline' })}><Printer /> Print bill (browser)</a>
+            <a href={`/print/${o.id}?kind=kot`} target="_blank" rel="noreferrer" className={buttonVariants({ variant: 'outline' })}><Printer /> Print KOT (browser)</a>
+          </div>
           {o.invoiceNo && <a href={`/api/pdf/invoice/${o.id}`} target="_blank" className={buttonVariants({ variant: 'outline', className: 'w-full' })}><FileText /> A4 invoice (PDF)</a>}
           {o.status === 'confirmed' && !cloud && <div className="space-y-2"><h3 className="text-sm font-bold">Customer and WhatsApp</h3><BillCustomer key={o.customer?.id ?? 0} order={o} onChange={() => void reload()} /><ShareBill order={o} onShared={() => void reload()} /><Shares orderId={o.id} log={data.log.length} /></div>}
           <Printing data={data} />

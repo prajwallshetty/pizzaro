@@ -14,9 +14,6 @@ import { printNext } from './worker'
 // and keeps the cloud copy up to date.
 
 const POLL_MS = 200
-// Online, the server only does the housekeeping: printing is done by the print
-// agent in the shop, which talks to the server over HTTPS.
-const prints = process.env.POS_ONLINE !== '1'
 const db = getDb()
 const url = process.env.DATABASE_URL!
 const cloud = process.env.CLOUD_DATABASE_URL
@@ -79,16 +76,16 @@ if (!cloud) await setSync(url, false)
 await importImages(db).catch((e) => logError('pictures', e))
 
 const loops = [
-  ...(prints ? [every(2000, 'print', async () => {
+  every(2000, 'print', async () => {
     await heartbeat(db)
     await sweep(db)
     await openLanes()
-  })] : []),
+  }),
   every(60 * 60 * 1000, 'backup', async () => backupNow(url, (await getSettings(db)).backup)),
   every(5 * 60 * 1000, 'day report', () => closeDays(db)),
   ...(cloud ? [every(15_000, 'cloud', syncCloud)] : []),
 ]
-console.log(prints ? '[print] service started' : '[service] started; printing is done by the print agent in the shop')
+console.log('[print] service started')
 
 // Finish the ticket being printed before stopping.
 async function stop() {

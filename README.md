@@ -172,12 +172,13 @@ Create a PostgreSQL 15+ database with any provider and turn on its backups. Impo
 | --- | --- |
 | `DATABASE_URL` | The database address (`?sslmode=require`). A pooled address is best here. |
 | `DIRECT_DATABASE_URL` | Only if `DATABASE_URL` is a pooler: the direct address, used to update the database |
-| `POS_ACCESS_KEY` | A long random text, 16 characters or more. Each new device asks for it once. |
 | `POS_TIMEZONE` | For example `Asia/Kolkata` |
 
-Production builds update the database by themselves; preview builds never touch it. Open the site, enter the access key and set up the restaurant.
+Production builds update the database by themselves; preview builds never touch it.
 
-On Vercel, screens refresh every few seconds instead of instantly, and backups are your database provider's. Any host that runs the `Dockerfile` works too: set `POS_ONLINE=1`, run one copy, and live updates work.
+> **A new, empty database has no account to sign in with**: the first-run setup screen has been removed. Use a database that already has your staff (see *Moving an existing shop online*). The sign-in page is public and lists staff names, so give everyone a long PIN.
+
+On Vercel, screens refresh every few seconds instead of instantly, and backups are your database provider's. Any host that runs the `Dockerfile` works too: set `POS_ONLINE=1`, run one copy, and live updates work. There the server also runs the built-in print service, which takes jobs as well and cannot reach your shop's printers; use Vercel with the print agent, or run that server inside the shop.
 
 ### 2. The print computer
 

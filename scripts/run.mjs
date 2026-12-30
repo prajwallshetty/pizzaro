@@ -17,8 +17,8 @@ if (!dev && !existsSync('.next/BUILD_ID')) {
 
 // Online: this server and a cloud database. Printing is done by "npm run print-agent" in the shop.
 const online = process.env.POS_ONLINE === '1'
-if (online && (!process.env.DATABASE_URL || (process.env.POS_ACCESS_KEY ?? '').length < 16)) {
-  console.error('POS_ONLINE needs DATABASE_URL and a POS_ACCESS_KEY of at least 16 characters.')
+if (online && !process.env.DATABASE_URL) {
+  console.error('POS_ONLINE needs DATABASE_URL.')
   process.exit(1)
 }
 
