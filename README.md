@@ -35,7 +35,7 @@ Then, in this order:
 
 ### Options
 
-Environment variables, or lines in a `.env` file in this folder.
+Environment variables, or lines in a `.env` file in this folder. [.env.example](.env.example) lists them all; copy it to `.env`.
 
 | Name | Default | Meaning |
 | --- | --- | --- |
