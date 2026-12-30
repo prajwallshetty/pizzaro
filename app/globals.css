@@ -85,3 +85,22 @@
     background: #fff;
   }
 }
+
+/* The receipt on the "Order completed" panel. It moves in small jerks, as a thermal printer does. */
+.receipt-feed {
+  animation: receipt-feed 1.8s steps(32, end) both;
+}
+@keyframes receipt-feed {
+  from {
+    transform: translateY(-100%);
+  }
+}
+/* Torn-off bottom edge. */
+.receipt-edge {
+  mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% / 12px 100%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .receipt-feed {
+    animation: none;
+  }
+}

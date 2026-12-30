@@ -21,6 +21,7 @@ import { CustomerDialog } from './customer-dialog'
 import { Customizer, Stepper } from './customizer'
 import { DiscountDialog } from './discount-dialog'
 import { PayDialog } from './pay-dialog'
+import { ReceiptFeed } from './receipt-feed'
 import { SplitDialog } from './split-dialog'
 import { useMethods } from '../user'
 import { useTill, type Till } from './use-till'
@@ -419,11 +420,7 @@ function LastBill({ order, onChange, onDone }: { order: OrderDTO; onChange: (o: 
           <span className="grid size-11 shrink-0 place-items-center rounded-full bg-green text-white"><Check className="size-6" strokeWidth={3} /></span>
           <p><b className="block text-xl leading-tight">Order completed</b><span className="num text-sm">Order {order.orderNo}{order.tableName && `, table ${order.tableName}`}</span></p>
         </div>
-        <dl className="num space-y-1 text-sm">
-          <div className="flex justify-between gap-3"><dt>Invoice</dt><dd className="font-bold">{order.invoiceNo}</dd></div>
-          <div className="flex justify-between gap-3"><dt>Payment</dt><dd className="font-bold">{[...new Set(order.payments.map((p) => label(p.method)))].join(' and ') || 'Free'}</dd></div>
-          <div className="flex items-baseline justify-between gap-3"><dt>Total</dt><dd className="text-3xl font-extrabold">{rupees(order.total)}</dd></div>
-        </dl>
+        {data && <ReceiptFeed order={order} job={data.jobs.filter((j) => j.kind === 'receipt').sort((a, b) => b.id - a.id)[0]} method={label} />}
       </div>
       <div className="grid grid-cols-2 gap-2">
         <Button variant="outline" disabled={busy} onClick={() => print('receipt', 'Bill sent to the printer')}><Printer /> Customer bill</Button>
