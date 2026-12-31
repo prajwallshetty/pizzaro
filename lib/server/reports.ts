@@ -1,6 +1,7 @@
 import { AppError } from '../errors'
 import { TZ, addDays, dayLabel, formatWhen } from '../time'
-import { ORDER_TYPES, payLabel, TYPE_LABEL, type OrderType } from '../types'
+import { rupees } from '../pricing'
+import { LATER, ORDER_TYPES, payLabel, TYPE_LABEL, type OrderType } from '../types'
 import type { Perm } from '../perms'
 import { BOOK_REPORTS } from './book-reports'
 import { getSettings, Prisma, type Tx } from './db'
@@ -161,14 +162,12 @@ const MAIN: ReportDef[] = [
     id: 'payments', group: 'Money', title: 'Payment methods', about: 'Received and refunded, by method',
     run: async (db, r) => {
       const { payments: methods } = await getSettings(db)
-      const p = await paymentTotals(db, r)
       const back = await refundsBy(db, { businessDate: { gte: r.from, lte: r.to } })
-      const later = await db.partyPayment.groupBy({ by: ['method'], where: { kind: 'customer', voidedAt: null, businessDate: { gte: r.from, lte: r.to } }, _sum: { amount: true } })
-      return withTotals([t('name', 'Method'), n('count', 'Payments'), m('amount', 'On bills'), m('later', 'For earlier bills'), m('refunds', 'Refunded'), m('net', 'Net')], p.map((x) => {
-        const got = later.find((l) => l.method === x.method)?._sum.amount ?? 0
+      const open = (await openAt(db, r.to)).filter((o) => o.day >= r.from)
+      return withTotals([t('name', 'Method'), n('count', 'Payments'), m('amount', 'Received'), m('refunds', 'Refunded'), m('net', 'Net')], (await moneyIn(db, r)).map((x) => {
         const refunds = back.find((b) => b.method === x.method)?.amount ?? 0
-        return { name: payLabel(methods, x.method), count: x.count, amount: x.amount, later: got, refunds, net: x.amount + got - refunds }
-      }), '"Pay later" is what was left open on bills. What came in for it afterwards is under "For earlier bills".')
+        return { name: payLabel(methods, x.method), count: x.count, amount: x.amount, refunds, net: x.amount - refunds }
+      }), open.length ? `${rupees(open.reduce((a, o) => a + o.due, 0))} on ${open.length} ${open.length === 1 ? 'bill' : 'bills'} of these days is still to be paid, and not counted here.` : undefined)
     },
   },
   {
@@ -376,6 +375,19 @@ export async function paymentTotals(db: Tx, r: Range): Promise<{ method: string;
   })
 }
 
+/** Money that really came in, by method: on the bill, or collected afterwards for one with Pay later. */
+async function moneyIn(db: Tx, r: Range) {
+  const after = await db.partyPayment.groupBy({ by: ['method'], where: { kind: 'customer', voidedAt: null, businessDate: { gte: r.from, lte: r.to } }, _sum: { amount: true }, _count: true })
+  const rows = (await paymentTotals(db, r)).filter((p) => p.method !== LATER)
+  for (const x of after) {
+    let row = rows.find((p) => p.method === x.method)
+    if (!row) rows.push((row = { method: x.method, amount: 0, count: 0 }))
+    row.amount += x._sum.amount ?? 0
+    row.count += x._count
+  }
+  return rows
+}
+
 /** Ingredient cost comes from the stock ledger, so cancelled but wasted food is included. */
 export async function profit(db: Tx, r: Range) {
   const date = { gte: r.from, lte: r.to }
@@ -438,7 +450,7 @@ export async function dashboard(db: Tx, today: string, span: Span = 'day') {
   const days = Math.round((Date.parse(today) - Date.parse(trendFrom)) / 86_400_000) + 1
   const sold = (r: Range) => Prisma.sql`SELECT i."productId", sum(i.qty)::int AS qty, sum(i."netTotal")::float8 AS total FROM "OrderItem" i JOIN "Order" o ON o.id = i."orderId" WHERE ${confirmed(r)} GROUP BY 1`
   const [current, past, payments, hours, top, least, categories, cashiers, trendRows, types, estimate, stock, held, cancelled, feedback] = await Promise.all([
-    headline(db, now), headline(db, before), paymentTotals(db, now), hourly(db, now),
+    headline(db, now), headline(db, before), moneyIn(db, now), hourly(db, now),
     db.$queryRaw<{ name: string; image: string | null; qty: number; total: number }[]>`SELECT p.name, p.image, s.qty, s.total FROM (${sold(now)}) s JOIN "Product" p ON p.id = s."productId" ORDER BY qty DESC, total DESC LIMIT 5`,
     db.$queryRaw<{ name: string; qty: number }[]>`SELECT p.name, COALESCE(s.qty, 0)::int AS qty FROM "Product" p LEFT JOIN (${sold(now)}) s ON p.id = s."productId" WHERE p.active AND p.available ORDER BY qty, COALESCE(s.total, 0), p.name LIMIT 5`,
     db.$queryRaw<{ name: string; qty: number; total: number }[]>`

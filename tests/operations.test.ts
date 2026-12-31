@@ -15,7 +15,7 @@ import { attachCustomer, cancelOrder, getOrder, refundOrder, saveOrder, setStage
 import { invoicePdf } from '@/lib/server/pdf'
 import { closeShift, shiftSummary } from '@/lib/server/register'
 import { renderJob } from '@/lib/server/render'
-import { runReport } from '@/lib/server/reports'
+import { dashboard, runReport } from '@/lib/server/reports'
 import { profitability } from '@/lib/server/costing'
 import { orderStage, payStatus } from '@/lib/types'
 import { draft, newShop, NOON, ref, sell, type Shop } from './helpers'
@@ -188,6 +188,20 @@ describe('pay later', () => {
     await take(o.id, [{ method: 'cash', amount: o.total }])
     const done = await getOrder(shop.db, o.id)
     expect([orderStage(done), payStatus(done)]).toEqual(['completed', 'paid'])
+  })
+  it('counts money by method once, when it comes in', async () => {
+    const day = '2027-02-10'
+    const at = Date.parse(`${day}T12:00:00+05:30`)
+    const a = await sell(shop, [shop.line('Cola')], { payments: [{ method: 'credit', amount: (await draft(shop, [shop.line('Cola')])).expectedTotal, ref: '' }] }, at)
+    const b = await sell(shop, [shop.line('Cola')], { payments: [{ method: 'credit', amount: a.total, ref: '' }] }, at)
+    await take(a.id, [{ method: 'upi', amount: a.total }], ref(), at)
+    const r = await runReport(shop.db, 'payments', { from: day, to: day }, PERM_IDS)
+    expect(r.columns.map((c) => c.label)).toEqual(['Method', 'Payments', 'Received', 'Refunded', 'Net'])
+    expect(r.totals).toMatchObject({ count: 1, amount: a.total, net: a.total })
+    expect(r.rows.map((x) => x.name)).not.toContain('Pay later')
+    expect(r.note).toContain('1 bill of these days is still to be paid')
+    expect((await dashboard(shop.db, day)).payments.reduce((x, p) => x + p.amount, 0)).toBe(a.total)
+    await take(b.id, [{ method: 'cash', amount: b.total }], ref(), at)
   })
   it('lists, totals and reports what is open, and an old day stays as it was', async () => {
     const before = await outstandingAt(shop.db, TODAY)
