@@ -59,7 +59,7 @@ Environment variables, or lines in a `.env` file in this folder. [.env.example](
 
 - **Takeaway**: add items, pay, done. Confirming the bill prints the customer's invoice and the KOT, each on its own printer. The KOT shows no prices and nothing about the customer's payment.
 - **Pay now or Pay later**: with *Pay later* the bill is made and both tickets print just the same, and the invoice says PAYMENT PENDING. A part can be paid at once. No customer is needed.
-- **Dine-in**: send to the kitchen, add or change items later, pay at the end. Only the changes print, as a CHANGE ticket.
+- **Dine-in**: send to the kitchen, add or change items later, pay at the end. Only the changes print, as an ORDER CHANGED ticket. If something the kitchen already has would be cancelled, the till asks first whether it is the same customer or a new order.
 - **Join**: open one order, then *Unpaid orders*, *Join*, to pay two tables as one bill.
 - **Coupons** are typed in under *Discount*. **Complimentary** items are made and served but cost nothing.
 - **Split**: by items into two bills (*Split*), or by amount, people or method while paying.

@@ -137,7 +137,7 @@ async function saveInTx(tx: Tx, o: SaveOrder, hash: string, who: Actor, allow: A
     if (old.status === 'confirmed' || old.status === 'cancelled')
       throw new AppError(409, 'ALREADY_BILLED', `This order was already ${old.status === 'confirmed' ? 'billed' : 'cancelled'} as ${old.orderNo}. The later changes were not saved.`, { id: old.id })
     if (old.version !== o.version)
-      throw new AppError(409, 'CHANGED_ELSEWHERE', `Order ${old.orderNo} was changed on another screen. Open it again to see the latest version.`)
+      throw new AppError(409, 'CHANGED_ELSEWHERE', `Order ${old.orderNo} was changed on another screen. Open it again to see the latest version.`, { id: old.id })
     if (o.mode === 'hold' && old.status === 'open')
       throw new AppError(409, 'ALREADY_SENT', 'The kitchen already has this order. Send the changes to the kitchen instead.')
   }
@@ -220,6 +220,12 @@ async function saveInTx(tx: Tx, o: SaveOrder, hash: string, who: Actor, allow: A
     await tx.order.update({ where: { id: order.id }, data: { kitchenStatus: 'queued' } })
     if (delta.some((l) => l.qty < 0))
       await audit(tx, who, 'kot.reduced', `Order ${order.orderNo}: ${delta.filter((l) => l.qty < 0).map((l) => `${-l.qty} x ${l.name}`).join(', ')} removed after KOT`, { orderId: order.id })
+  }
+
+  // Same food, but the kitchen's ticket has the wrong table or note on it.
+  if (o.mode === 'kitchen' && old?.status === 'open' && !delta.length && (old.note !== order.note || old.tableName !== order.tableName || old.type !== order.type)) {
+    const told = new Set(old.items.filter((i) => i.sentQty).flatMap((i) => kotLines(i, i.sentQty, route)).map((l) => l.printerId))
+    await sendKot(tx, order, [...told].map((printerId) => ({ qty: 0, name: 'Same food. Only the table or note is new.', size: '', mods: [], parts: [], note: '', amount: 0, printerId })), 'change')
   }
 
   const info = { businessDate: date, userName: who.name, orderId: order.id }

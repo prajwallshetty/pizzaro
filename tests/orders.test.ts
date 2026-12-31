@@ -113,6 +113,17 @@ describe('hold, kitchen and split', () => {
     expect(await kots(o.id)).toHaveLength(2)
   })
 
+  it('tells the kitchen when only the table or note changes', async () => {
+    let o = (await save(await draft(shop, [shop.line('Cola')], { mode: 'kitchen', type: 'dine_in' }))).order
+    const same = async (x: object) => draft(shop, o.items.map((i) => ({ ...i.config, itemId: i.id, qty: i.qty })), { clientRef: o.clientRef, version: o.version, mode: 'kitchen', type: 'dine_in', ...x })
+    o = (await save(await same({ tableName: '5' }))).order
+    expect(o).toMatchObject({ tableName: '5', status: 'open', items: [{ name: 'Cola', qty: 1, sentQty: 1 }] })
+    expect(await kots(o.id)).toHaveLength(2)
+    // Nothing new: no ticket.
+    await save(await same({ tableName: '5', customerName: 'Ravi' }))
+    expect(await kots(o.id)).toHaveLength(2)
+  })
+
   it('stops two screens from overwriting each other', async () => {
     const a = await draft(shop, [shop.line('Cola')], { mode: 'hold' })
     await save(a)

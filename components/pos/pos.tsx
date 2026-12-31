@@ -4,7 +4,7 @@ import { BadgePercent, Check, ChefHat, Combine, Gift, ChevronUp, Clock, Notebook
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { call } from '@/lib/client'
+import { ApiError, call } from '@/lib/client'
 import { money, pct, rupees } from '@/lib/pricing'
 import type { Settings } from '@/lib/settings'
 import { ORDER_TYPES, PRINT_LABEL, TYPE_LABEL, type CartLine, type Menu, type OrderDTO, type ProductDTO } from '@/lib/types'
@@ -17,6 +17,7 @@ import { Button, buttonVariants } from '../ui/button'
 import { Badge, Empty, Veg } from '../ui/card'
 import { Dialog } from '../ui/dialog'
 import { Field, Input, MoneyInput, Segmented } from '../ui/form'
+import { ChangeDialog } from './change-dialog'
 import { CustomerDialog } from './customer-dialog'
 import { Customizer, Stepper } from './customizer'
 import { DiscountDialog } from './discount-dialog'
@@ -49,6 +50,8 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
   const [sheet, setSheet] = useState(false)
   /** Set when the server wants a manager's PIN: what to do once it is typed. */
   const [ask, setAsk] = useState<((pin: string) => Promise<unknown>) | null>(null)
+  /** Asked first when a sent order would lose food, or is left with unsent changes. */
+  const [changing, setChanging] = useState<null | 'kitchen' | 'pay' | 'leave'>(null)
   const search = useRef<HTMLInputElement>(null)
 
   // Links such as /pos?order=12 open an unpaid order; /pos?new=1 starts a new one.
@@ -90,6 +93,13 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
         if (code === 'MENU_CHANGED' || code === 'SOLD_OUT') void live.reload()
         if (code === 'APPROVAL_NEEDED' && !pin) setAsk(() => (typed: string) => save(mode, payments, typed, quoteId).then((o) => o && (setAsk(null), mode === 'bill' ? finish(o) : (mode === 'kitchen' ? finish : till.load)(o))))
         if (code === 'NO_SHIFT') (setOpen('register'), void register.reload())
+        const id = e instanceof ApiError ? (e.data as { id?: number } | undefined)?.id : undefined
+        if (code === 'CHANGED_ELSEWHERE' && id) {
+          // Holding on to the old version would refuse every further save.
+          const o = await call('orders.get', { id })
+          till.load(o)
+          throw new Error(`Order ${o.orderNo} was already saved or changed. This is how it is now: check it, and add what is missing.`)
+        }
         if (code === 'ALREADY_BILLED') (till.reset(), setOpen(null), void unpaid.reload())
         throw e
       }
@@ -99,15 +109,18 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
   const needsAddress = draft.type === 'delivery' && (!draft.mobile || !draft.address)
   const finish = (o: OrderDTO) => (setLast(o), setOpen(null), setSheet(o.status === 'confirmed' && matchMedia('(max-width: 1023px)').matches), till.reset())
 
-  const pay = () => {
+  const sentAlready = draft.saved?.status === 'open'
+  const pay = (sure = false) => {
     if (!canSave) return void (till.problem && toast.error(till.problem))
     if (needsAddress) return setOpen('customer')
+    if (!sure && sentAlready && till.changes.removed.length) return setChanging('pay')
     if (register.data && !register.data.open) return setOpen('register')
     setOpen('pay')
   }
-  const kitchen = async () => {
+  const kitchen = async (sure = false) => {
     if (!canSave) return void (till.problem && toast.error(till.problem))
     if (needsAddress) return setOpen('customer')
+    if (!sure && sentAlready && till.changes.removed.length) return setChanging('kitchen')
     const o = await save('kitchen')
     if (o) finish(o)
   }
@@ -115,8 +128,8 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
   async function park(): Promise<boolean> {
     if (!draft.lines.length) return true
     if (draft.saved?.status === 'open') {
-      if (dirty(till)) return toast.error('Send the changes to the kitchen first'), false
-      return true
+      if (dirty(till)) return setChanging('leave'), false
+      return !till.changes.details || !!(await save('kitchen'))
     }
     const o = await save('hold')
     return !!o
@@ -153,9 +166,9 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (open || editing || splitting || ask) return
+      if (open || editing || splitting || ask || changing) return
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement
-      const run = { F2: () => void hold(), F4: () => void hold(), F6: () => setOpen('orders'), F8: () => void kitchen(), F9: pay }[e.key]
+      const run = { F2: () => void hold(), F4: () => void hold(), F6: () => setOpen('orders'), F8: () => void kitchen(), F9: () => pay() }[e.key]
       if (run) (e.preventDefault(), run())
       else if (e.key === '/' && !typing) (e.preventDefault(), search.current?.focus())
     }
@@ -163,9 +176,17 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
     return () => window.removeEventListener('keydown', onKey)
   })
 
+  /** Back to how the kitchen has it. */
+  async function undo() {
+    const o = await submit(() => call('orders.get', { id: draft.saved!.id }))
+    if (!o) return
+    setChanging(null)
+    if (o.status === 'held' || o.status === 'open') till.load(o)
+    else (till.reset(), toast.error(`Order ${o.orderNo} is already ${o.status}`))
+  }
   const cart = (
     <Cart
-      till={till} s={s} menu={menu} busy={busy} last={last} onLast={setLast} onDone={() => (setLast(null), setSheet(false))} onOpen={setOpen} onPay={pay} onHold={hold} onKitchen={kitchen} onSplit={split}
+      till={till} s={s} menu={menu} busy={busy} last={last} onLast={setLast} onDone={() => (setLast(null), setSheet(false))} onOpen={setOpen} onPay={() => pay()} onHold={hold} onKitchen={() => void kitchen()} onUndo={undo} onSplit={split}
       onEdit={(at) => {
         const line = draft.lines[at]
         const product = menu.products.find((p) => p.id === line.productId)
@@ -242,6 +263,14 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
           </form>
         </Dialog>
       )}
+      {changing && draft.saved && (
+        <ChangeDialog
+          till={till} busy={busy} leaving={changing === 'leave'} onClose={() => setChanging(null)}
+          onSend={() => (setChanging(null), changing === 'pay' ? pay(true) : void kitchen(true))}
+          onNew={() => (setChanging(null), till.fork())}
+          onUndo={() => (changing === 'leave' ? (setChanging(null), till.reset(), setSheet(false)) : void undo())}
+        />
+      )}
       {open === 'clear' && (
         <Dialog open onClose={() => setOpen(null)} title="Empty the cart?" className="sm:max-w-sm">
           <div className="flex gap-2 p-6">
@@ -312,11 +341,11 @@ function OpenRegister({ suggest, onClose, onDone }: { suggest: number | null; on
   )
 }
 
-type CartProps = { till: Till; s: Settings; menu: Menu; busy: boolean; last: OrderDTO | null; onLast: (o: OrderDTO) => void; onDone: () => void; onOpen: (o: Open) => void; onPay: () => void; onHold: () => void; onKitchen: () => void; onSplit: () => void; onEdit: (at: number) => void }
-function Cart({ till, s, menu, busy, last, onLast, onDone, onOpen, onPay, onHold, onKitchen, onSplit, onEdit }: CartProps) {
+type CartProps = { till: Till; s: Settings; menu: Menu; busy: boolean; last: OrderDTO | null; onLast: (o: OrderDTO) => void; onDone: () => void; onOpen: (o: Open) => void; onPay: () => void; onHold: () => void; onKitchen: () => void; onUndo: () => void; onSplit: () => void; onEdit: (at: number) => void }
+function Cart({ till, s, menu, busy, last, onLast, onDone, onOpen, onPay, onHold, onKitchen, onUndo, onSplit, onEdit }: CartProps) {
   const { draft, totals: t, off } = till
   // After a bill this side shows what can still be done with it. Tapping any product starts the next order.
-  if (!draft.lines.length && last?.status === 'confirmed') return <div className="min-h-0 flex-1 overflow-y-auto px-4"><LastBill key={last.id} order={last} onChange={onLast} onDone={onDone} /></div>
+  if (!draft.lines.length && !draft.saved && last?.status === 'confirmed') return <div className="min-h-0 flex-1 overflow-y-auto px-4"><LastBill key={last.id} order={last} onChange={onLast} onDone={onDone} /></div>
   const sentCount = draft.saved?.status === 'open'
   const label = (id: number | null) => menu.sizes.find((z) => z.id === id)?.name
   return (
@@ -327,7 +356,7 @@ function Cart({ till, s, menu, busy, last, onLast, onDone, onOpen, onPay, onHold
           <span className="flex items-center gap-1.5">
             {draft.saved && <Badge tone={sentCount ? 'blue' : 'neutral'}>{sentCount ? 'In kitchen' : 'On hold'}</Badge>}
             {draft.lines.length > 0 && !draft.saved && <button aria-label="Empty the cart" title="Empty the cart" onClick={() => onOpen('clear')} className="grid size-9 place-items-center rounded-full hover:bg-muted"><Trash2 className="size-4" /></button>}
-            {draft.saved && <Button size="sm" variant="outline" onClick={onHold}><Plus /> New</Button>}
+            {draft.saved && <Button size="sm" variant="outline" onClick={onHold}><Plus /> New order</Button>}
           </span>
         </div>
         <Segmented label="Order type" value={draft.type} onChange={(type) => till.set({ type })} options={ORDER_TYPES.map((value) => ({ value, label: TYPE_LABEL[value] }))} />
@@ -340,7 +369,15 @@ function Cart({ till, s, menu, busy, last, onLast, onDone, onOpen, onPay, onHold
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4">
-        {!draft.lines.length ? (last ? <LastBill key={last.id} order={last} onChange={onLast} onDone={onDone} /> : <Empty title="No items yet">Tap a product to add it.</Empty>) : (
+        {sentCount && draft.lines.length > 0 && <p className="mt-3 rounded-xl bg-blue-soft px-3 py-2 text-sm font-semibold text-blue">You are adding to order {draft.saved!.orderNo}{draft.saved!.items && draft.tableName && `, table ${draft.tableName}`}. For another customer, press New order.</p>}
+        {!draft.lines.length && draft.saved ? (
+          <div className="space-y-3 py-8 text-center">
+            <p className="font-bold">All items were taken off order {draft.saved.orderNo}</p>
+            <p className="text-sm text-muted-foreground">Nothing is changed yet. To cancel the whole order, open it under Orders.</p>
+            <Button className="w-full" disabled={busy} onClick={onUndo}><RotateCcw /> Put the items back</Button>
+            <Button variant="outline" className="w-full" disabled={busy} onClick={onHold}><Plus /> Start a new order</Button>
+          </div>
+        ) : !draft.lines.length ? (last ? <LastBill key={last.id} order={last} onChange={onLast} onDone={onDone} /> : <Empty title="No items yet">Tap a product to add it.</Empty>) : (
           <ul className="divide-y">
             {till.lines.map(({ line, r }, at) => {
               const sent = line.itemId ? (draft.saved?.sent[line.itemId] ?? 0) : 0
@@ -378,7 +415,7 @@ function Cart({ till, s, menu, busy, last, onLast, onDone, onOpen, onPay, onHold
         )}
         <div className="grid grid-cols-4 gap-2">
           <Tool icon={<Pause />} label="Hold" hint="F4" disabled={busy || !draft.lines.length || sentCount} onClick={onHold} />
-          <Tool icon={<ChefHat />} label="Kitchen" hint="F8" disabled={busy || !draft.lines.length || (sentCount && !dirty(till))} onClick={onKitchen} />
+          <Tool icon={<ChefHat />} label={sentCount ? 'Save changes' : 'Kitchen'} hint="F8" disabled={busy || !draft.lines.length || (sentCount && !dirty(till) && !till.changes.details)} onClick={onKitchen} />
           <Tool icon={<BadgePercent />} label="Discount" disabled={!draft.lines.length} onClick={() => onOpen('discount')} />
           <Tool icon={<SplitSquareHorizontal />} label="Split" disabled={busy || till.count < 2} onClick={onSplit} />
         </div>

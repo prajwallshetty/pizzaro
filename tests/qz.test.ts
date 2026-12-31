@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { SyncRequest } from '@/lib/agent-protocol'
 import { PrintQueue, type Journal } from '@/lib/print/queue'
 import { QzPrinters } from '@/lib/print/qz'
+import { getSettings } from '@/lib/server/db'
 import { exchange } from '@/lib/server/agents'
 import { certificateInfo, signingKey, signRequest } from '@/lib/server/qz'
 import { envKey, newKey } from '@/lib/server/qz-key'
@@ -17,6 +18,10 @@ beforeAll(async () => {
   const k = newKey()
   Object.assign(process.env, { QZ_PRIVATE_KEY: k.privateKey.replaceAll('\n', '\\n'), QZ_CERTIFICATE: k.certificate })
   await shop.db.setting.create({ data: { id: 'outlet', value: 'outlet-1' } })
+  // The test bills have a fixed date, so on any later day a report for it would join the queue.
+  const s = await getSettings(shop.db)
+  const value = { ...s, pos: { ...s.pos, printDayReport: false } }
+  await shop.db.setting.upsert({ where: { id: 'settings' }, create: { id: 'settings', value }, update: { value } })
   certificate = (await signingKey(shop.db)).certificate
 })
 beforeEach(async () => void (await shop.db.printJob.deleteMany()))
