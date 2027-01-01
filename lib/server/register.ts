@@ -26,7 +26,7 @@ export type ShiftSummary = {
 /** Everything that happened in a shift. Cash expected = opening + cash sales + in - out - withdrawn - expenses - cash refunds + dues received - suppliers and staff paid. */
 export async function shiftSummary(db: Tx, shift: { id: number; openingCash: number }): Promise<ShiftSummary> {
   const paid = { shiftId: shift.id, order: { status: 'confirmed' as const } }
-  const bills = await db.order.aggregate({ where: { shiftId: shift.id, status: 'confirmed' }, _count: true, _sum: { total: true } })
+  const bills = await db.order.aggregate({ where: { shiftId: shift.id, status: 'confirmed', compReason: null }, _count: true, _sum: { total: true } })
   const payments = await db.payment.groupBy({ by: ['method'], where: paid, _sum: { amount: true } })
   const refunds = await refundsBy(db, { shiftId: shift.id })
   const cancelled = await db.order.aggregate({ where: { shiftId: shift.id, status: 'cancelled' }, _count: true, _sum: { total: true } })

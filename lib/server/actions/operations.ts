@@ -5,6 +5,7 @@ import { costSheet, profitability, saveProductCosts } from '../costing'
 import { getSettings, inTx } from '../db'
 import { collect, collectSchema, payHistory, pending, pendingSchema } from '../dues'
 import { feedbackList, followUp } from '../feedback'
+import { complimentary, givenSchema } from '../given'
 import { listNotifications, markNotifications, notificationPrefs, savePrefs, sweepNow } from '../notifications'
 import { command, query } from './define'
 import { date } from './office'
@@ -28,6 +29,7 @@ export const operations = {
   'pending.collect': command('customers.due', collectSchema, async ({ db, input, user, now }) => collect(db, input, user, now)),
   'pending.history': query('customers.due', z.object({ id }), async ({ db, input }) => payHistory(db, input.id)),
 
+  'complimentary.get': query('reports', givenSchema, async ({ db, input }) => complimentary(db, input)),
   'profit.get': query('reports', range, async ({ db, input }) => profitability(db, input)),
   'costs.sheet': query('reports', z.object({}), async ({ db }) => ({ rows: await costSheet(db), inclusive: (await getSettings(db)).tax.inclusive })),
   'costs.save': command('inventory', z.object({ productId: id, rows: z.array(z.object({ sizeId: id.nullable(), originalPrice: cost.nullable(), packaging: cost, other: cost })).max(20) }), async ({ db, input, user }) => inTx(db, (tx) => saveProductCosts(tx, input, user))),

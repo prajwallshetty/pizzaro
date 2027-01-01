@@ -2,6 +2,7 @@ import { AppError } from '../errors'
 import { businessDate } from '../time'
 import { post } from './books'
 import { audit, getSettings, Prisma, type Actor, type Tx } from './db'
+import { addUp, givenRows } from './given'
 import { getMenu } from './menu'
 import { usageEach, type Sold } from './stock'
 
@@ -96,6 +97,7 @@ export type Earned = SoldRow & { contribution: number; margin: number | null; co
  * the costs kept on each bill. A refunded item that went back into stock costs nothing;
  * one that was thrown away still does, and its packaging is always gone. Bills made
  * before a product had a recipe are counted apart, so they do not make it look cheaper.
+ * What was given away was not sold; it has its own page (see given.ts).
  */
 export async function earnings(db: Tx, r: Range) {
   const rows = await db.$queryRaw<(SoldRow & { known: boolean; withoutQty: number; withoutRevenue: number })[]>`
@@ -103,7 +105,7 @@ export async function earnings(db: Tx, r: Range) {
       SELECT (x->>'itemId')::int AS id, sum((x->>'qty')::int) AS qty FROM "Refund" f, jsonb_array_elements(f.items) x WHERE f.restocked GROUP BY 1
     ), net AS (
       SELECT i.*, o.taxable, i."netTotal" * 10000.0 / (10000 + i."gstBps") AS part
-      FROM "OrderItem" i JOIN "Order" o ON o.id = i."orderId" WHERE o.status = 'confirmed' AND o."invoiceDate" BETWEEN ${r.from} AND ${r.to}
+      FROM "OrderItem" i JOIN "Order" o ON o.id = i."orderId" WHERE o.status = 'confirmed' AND o."invoiceDate" BETWEEN ${r.from} AND ${r.to} AND i."freeValue" = 0
     ), sold AS (
       -- Each line's share of the bill's taxable value, so the lines add up to it without the rounding.
       SELECT i.*, COALESCE(i.taxable * i.part / NULLIF(sum(i.part) OVER (PARTITION BY i."orderId"), 0), 0) * (i.qty - i."refundedQty") / i.qty AS revenue, 1 - COALESCE(b.qty, 0)::numeric / i.qty AS lost, COALESCE(i.cost, 0) > 0 AS known
@@ -135,8 +137,9 @@ export async function profitability(db: Tx, r: Range) {
   const spent = await db.expense.groupBy({ by: ['category'], where: { businessDate: { gte: r.from, lte: r.to }, voidedAt: null }, _sum: { amount: true } })
   const pay = (await db.payslip.aggregate({ where: { cancelledAt: null, businessDate: { gte: r.from, lte: r.to } }, _sum: { gross: true } }))._sum.gross ?? 0
   const overheads = [...spent.map((e) => ({ name: e.category, amount: e._sum.amount ?? 0 })), ...(pay ? [{ name: 'Salaries from approved payslips', amount: pay }] : [])].sort((a, b) => b.amount - a.amount)
+  const { cost, worth } = addUp(await givenRows(db, r))
   return {
-    products, categories, totals: sum(known), uncosted: { count: products.filter((p) => p.without.qty).length, revenue: products.reduce((a, p) => a + p.without.revenue, 0) },
+    given: { cost, worth }, products, categories, totals: sum(known), uncosted: { count: products.filter((p) => p.without.qty).length, revenue: products.reduce((a, p) => a + p.without.revenue, 0) },
     waste: { total: -waste.reduce((a, w) => a + (w._sum.value ?? 0), 0), items: waste.map((w) => ({ name: names.get(w.ingredientId)?.name ?? '', unit: names.get(w.ingredientId)?.unit ?? '', qty: -Number(w._sum.qty ?? 0), value: -(w._sum.value ?? 0) })).sort((a, b) => b.value - a.value) },
     overheads: { total: overheads.reduce((a, o) => a + o.amount, 0), items: overheads },
     ...(await costChanges(db, r)),

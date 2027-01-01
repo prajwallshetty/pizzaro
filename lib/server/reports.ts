@@ -7,6 +7,7 @@ import { BOOK_REPORTS } from './book-reports'
 import { getSettings, Prisma, type Tx } from './db'
 import { earnings } from './costing'
 import { openAt } from './dues'
+import { byBill, byPeriod, givenCost, givenRows, givenSummary, groupBy, productName, type GivenRow, type Sums } from './given'
 import { refundsBy } from './register'
 import { stockList } from './stock'
 
@@ -44,7 +45,7 @@ async function salesBy(db: Tx, r: Range, unit: Unit): Promise<Report> {
     WITH s AS (
       SELECT ${period(Prisma.sql`"invoiceDate"`, unit)} AS k, count(*)::int AS bills, sum(subtotal)::float8 AS gross, sum(discount)::float8 AS discount, sum(taxable)::float8 AS taxable,
         sum(cgst + sgst)::float8 AS gst, sum("roundOff")::float8 AS round, sum(total)::float8 AS total
-      FROM "Order" WHERE status = 'confirmed' AND "invoiceDate" BETWEEN ${r.from} AND ${r.to} GROUP BY 1),
+      FROM "Order" WHERE status = 'confirmed' AND "compReason" IS NULL AND "invoiceDate" BETWEEN ${r.from} AND ${r.to} GROUP BY 1),
     f AS (SELECT ${period(Prisma.sql`"businessDate"`, unit)} AS k, sum(amount)::float8 AS refunds FROM "Refund" WHERE "businessDate" BETWEEN ${r.from} AND ${r.to} GROUP BY 1)
     SELECT COALESCE(s.k, f.k) AS day, COALESCE(bills, 0) AS bills, COALESCE(gross, 0) AS gross, COALESCE(discount, 0) AS discount, COALESCE(taxable, 0) AS taxable,
       COALESCE(gst, 0) AS gst, COALESCE(round, 0) AS round, COALESCE(total, 0) AS total, COALESCE(refunds, 0) AS refunds, COALESCE(total, 0) - COALESCE(refunds, 0) AS net
@@ -68,9 +69,18 @@ async function expensesBy(db: Tx, r: Range, unit: Unit): Promise<Report> {
   )
 }
 
-const confirmed = (r: Range) => Prisma.sql`o.status = 'confirmed' AND o."invoiceDate" BETWEEN ${r.from} AND ${r.to}`
+/** Bills that count as sales. Complimentary ones never do; see given.ts. */
+const confirmed = (r: Range) => Prisma.sql`o.status = 'confirmed' AND o."compReason" IS NULL AND o."invoiceDate" BETWEEN ${r.from} AND ${r.to}`
 
 export type ReportDef = { id: string; group: string; title: string; about: string; /** Needed to see it; otherwise the general one for reports. */ perm?: Perm; run: (db: Tx, r: Range) => Promise<Report> }
+
+const GIVEN = [n('bills', 'Bills'), n('qty', 'Items'), m('worth', 'Menu value'), m('ingredients', 'Ingredients'), m('packaging', 'Packaging'), m('other', 'Other costs'), m('cost', 'Actual cost')]
+const GIVEN_NOTE = 'Menu value is what customers would have paid before GST is added. It is not sales. Products without a recipe count as having no ingredient cost.'
+const figures = ({ bills, qty, worth, ingredients, packaging, other, cost }: Sums) => ({ bills, qty, worth, ingredients, packaging, other, cost })
+const givenReport = (id: string, title: string, first: string, rows: (x: GivenRow[]) => ({ name: string } & Sums)[]): ReportDef => ({
+  id: `free-${id}`, group: 'Complimentary', title, about: 'Menu value and actual cost of what was given away',
+  run: async (db, r) => withTotals([t('name', first), ...GIVEN], rows(await givenRows(db, r)).map((x) => ({ name: x.name, ...figures(x) })), GIVEN_NOTE),
+})
 
 const MAIN: ReportDef[] = [
   { id: 'daily', group: 'Sales', title: 'Daily sales', about: 'One row per day', run: (db, r) => salesBy(db, r, 'day') },
@@ -108,7 +118,7 @@ const MAIN: ReportDef[] = [
   {
     id: 'types', group: 'Sales', title: 'Order types', about: 'Dine-in, takeaway, pickup and delivery',
     run: async (db, r) => {
-      const rows = await db.order.groupBy({ by: ['type'], where: { status: 'confirmed', invoiceDate: { gte: r.from, lte: r.to } }, _count: true, _sum: { total: true } })
+      const rows = await db.order.groupBy({ by: ['type'], where: { status: 'confirmed', compReason: null, invoiceDate: { gte: r.from, lte: r.to } }, _count: true, _sum: { total: true } })
       return withTotals([t('name', 'Type'), n('bills', 'Bills'), m('total', 'Sales')], ORDER_TYPES.map((type) => {
         const x = rows.find((y) => y.type === type)
         return { name: TYPE_LABEL[type], bills: x?._count ?? 0, total: x?._sum.total ?? 0 }
@@ -232,6 +242,9 @@ const MAIN: ReportDef[] = [
           SELECT o."invoiceNo" AS number, o."invoiceDate" AS date, 'Invoice' AS kind, o."customerName" AS customer, COALESCE(c.gstin, '') AS gstin, o.taxable::float8, o.cgst::float8, o.sgst::float8, o.total::float8
           FROM "Order" o LEFT JOIN "Customer" c ON c.id = o."customerId" WHERE ${confirmed(r)}
           UNION ALL
+          SELECT o."invoiceNo", o."invoiceDate", 'Complimentary', o."customerName", COALESCE(c.gstin, ''), 0, 0, 0, 0
+          FROM "Order" o LEFT JOIN "Customer" c ON c.id = o."customerId" WHERE o.status = 'confirmed' AND o."compReason" IS NOT NULL AND o."invoiceDate" BETWEEN ${r.from} AND ${r.to}
+          UNION ALL
           SELECT f.number, f."businessDate", 'Credit note', o."customerName", COALESCE(c.gstin, ''), -f.taxable, -f.cgst, -f.sgst, -f.amount
           FROM "Refund" f JOIN "Order" o ON o.id = f."orderId" LEFT JOIN "Customer" c ON c.id = o."customerId" WHERE f."businessDate" BETWEEN ${r.from} AND ${r.to}) x
         ORDER BY date, kind DESC, number`),
@@ -254,6 +267,7 @@ const MAIN: ReportDef[] = [
         columns: [t('line', ''), m('amount', 'Amount')],
         rows: [
           { line: 'Sales without GST', amount: p.sales }, { line: 'Refunds without GST', amount: -p.refunds }, { line: 'Ingredients used (from recipes)', amount: -p.food },
+          ...(p.given ? [{ line: 'Ingredients given away (complimentary)', amount: -p.given }] : []),
           { line: 'Wastage and stock corrections', amount: -p.waste }, ...p.expenses.map((e) => ({ line: `Expense: ${e.category}`, amount: -e.amount })),
         ],
         totals: { line: 'Estimated profit', amount: p.profit },
@@ -269,12 +283,14 @@ const MAIN: ReportDef[] = [
     },
   },
   {
-    id: 'free', group: 'Control', title: 'Complimentary items', about: 'Given away without charge, at their normal price',
-    run: async (db, r) => {
-      const rows = await db.orderItem.findMany({ where: { freeValue: { gt: 0 }, order: { status: 'confirmed', invoiceDate: { gte: r.from, lte: r.to } } }, include: { order: true }, orderBy: { id: 'asc' } })
-      return withTotals([t('invoice', 'Bill'), t('when', 'Time'), t('name', 'Item'), t('user', 'Cashier'), n('qty', 'Quantity'), m('worth', 'Worth')], rows.map((i) => ({ invoice: i.order.invoiceNo, when: formatWhen(i.order.confirmedAt!), name: [i.name, i.size].filter(Boolean).join(' - '), user: i.order.userName, qty: i.qty, worth: i.qty * i.freeValue })))
-    },
+    id: 'free', group: 'Complimentary', title: 'Complimentary bills', about: 'Who gave what to whom, why, and who allowed it',
+    run: async (db, r) => withTotals([t('invoice', 'Bill'), t('when', 'Time'), t('reason', 'Reason'), t('recipient', 'Given to'), t('items', 'Items'), t('user', 'Created by'), t('by', 'Approved by'), ...GIVEN.slice(1)],
+      byBill(await givenRows(db, r)).reverse().map((x) => ({ invoice: x.invoiceNo, when: x.when, reason: [x.reason, x.note].filter(Boolean).join(': '), recipient: [x.recipient, x.mobile].filter(Boolean).join(', '), items: x.items, user: x.user, by: x.by ? x.by + (x.approval === 'pin' ? ' (PIN)' : '') : 'Not recorded', ...figures(x) })), GIVEN_NOTE),
   },
+  givenReport('reasons', 'Complimentary by reason', 'Reason', (rows) => groupBy(rows, (x) => x.reason)),
+  givenReport('products', 'Complimentary by product', 'Product', (rows) => groupBy(rows, productName)),
+  givenReport('staff', 'Complimentary by staff', 'Created by', (rows) => groupBy(rows, (x) => x.user)),
+  ...(['day', 'week', 'month'] as const).map((unit) => givenReport({ day: 'daily', week: 'weekly', month: 'monthly' }[unit], `Complimentary per ${unit}`, PERIOD[unit], (rows) => byPeriod(rows, unit).map((x) => ({ ...x, name: periodName(unit === 'month' ? x.name.slice(0, 7) : x.name, unit) })))),
   {
     id: 'cancelled', group: 'Control', title: 'Cancelled orders', about: 'Who cancelled what, and the reason',
     run: async (db, r) => {
@@ -296,8 +312,8 @@ const MAIN: ReportDef[] = [
     id: 'cashiers', group: 'Control', title: 'Cashier performance', about: 'Bills, sales, discounts and cancellations per person',
     run: async (db, r) =>
       withTotals([t('name', 'Cashier'), n('bills', 'Bills'), m('total', 'Sales'), m('average', 'Average bill'), m('discount', 'Discounts'), n('cancelled', 'Cancelled')], (await db.$queryRaw<Row[]>`
-        SELECT o."userName" AS name, count(*) FILTER (WHERE status = 'confirmed')::int AS bills, COALESCE(sum(total) FILTER (WHERE status = 'confirmed'), 0)::float8 AS total,
-          COALESCE(round(avg(total) FILTER (WHERE status = 'confirmed')), 0)::float8 AS average, COALESCE(sum(discount) FILTER (WHERE status = 'confirmed'), 0)::float8 AS discount, count(*) FILTER (WHERE status = 'cancelled' AND "mergedIntoId" IS NULL)::int AS cancelled
+        SELECT o."userName" AS name, count(*) FILTER (WHERE status = 'confirmed' AND "compReason" IS NULL)::int AS bills, COALESCE(sum(total) FILTER (WHERE status = 'confirmed' AND "compReason" IS NULL), 0)::float8 AS total,
+          COALESCE(round(avg(total) FILTER (WHERE status = 'confirmed' AND "compReason" IS NULL)), 0)::float8 AS average, COALESCE(sum(discount) FILTER (WHERE status = 'confirmed' AND "compReason" IS NULL), 0)::float8 AS discount, count(*) FILTER (WHERE status = 'cancelled' AND "mergedIntoId" IS NULL)::int AS cancelled
         FROM "Order" o WHERE COALESCE(o."invoiceDate", o."businessDate") BETWEEN ${r.from} AND ${r.to} GROUP BY 1 ORDER BY total DESC`)),
   },
   {
@@ -395,16 +411,17 @@ export async function profit(db: Tx, r: Range) {
   const refunds = (await db.refund.aggregate({ where: { businessDate: date }, _sum: { taxable: true } }))._sum.taxable ?? 0
   const moves = await db.stockMove.groupBy({ by: ['kind'], where: { businessDate: date }, _sum: { value: true } })
   const used = (...kinds: string[]) => 0 - moves.filter((x) => kinds.includes(x.kind)).reduce((a, x) => a + (x._sum.value ?? 0), 0)
-  const food = used('sale', 'sale_return')
+  const given = await givenCost(db, r)
+  const food = used('sale', 'sale_return') - given
   const waste = used('wastage', 'adjustment')
   const byCategory = await db.expense.groupBy({ by: ['category'], where: { businessDate: date, voidedAt: null }, _sum: { amount: true }, orderBy: { category: 'asc' } })
   const pay = (await db.payslip.aggregate({ where: { cancelledAt: null, businessDate: date }, _sum: { gross: true } }))._sum.gross ?? 0
   const expenses = [...byCategory.map((e) => ({ category: e.category, amount: e._sum.amount ?? 0 })), ...(pay ? [{ category: 'Salaries from approved payslips', amount: pay }] : [])]
-  return { sales, refunds, food, waste, expenses, profit: sales - refunds - food - waste - expenses.reduce((a, e) => a + e.amount, 0) }
+  return { sales, refunds, food, given, waste, expenses, profit: sales - refunds - food - given - waste - expenses.reduce((a, e) => a + e.amount, 0) }
 }
 
 async function headline(db: Tx, r: Range) {
-  const a = await db.order.aggregate({ where: { status: 'confirmed', invoiceDate: { gte: r.from, lte: r.to } }, _count: true, _sum: { total: true, discount: true, cgst: true, sgst: true } })
+  const a = await db.order.aggregate({ where: { status: 'confirmed', compReason: null, invoiceDate: { gte: r.from, lte: r.to } }, _count: true, _sum: { total: true, discount: true, cgst: true, sgst: true } })
   const refunds = (await db.refund.aggregate({ where: { businessDate: { gte: r.from, lte: r.to } }, _sum: { amount: true } }))._sum.amount ?? 0
   const sales = a._sum.total ?? 0
   return { bills: a._count, discount: a._sum.discount ?? 0, gst: (a._sum.cgst ?? 0) + (a._sum.sgst ?? 0), sales, refunds, net: sales - refunds, average: a._count ? Math.round(sales / a._count) : 0 }
@@ -449,15 +466,15 @@ export async function dashboard(db: Tx, today: string, span: Span = 'day') {
   const trendFrom = span === 'month' ? from : addDays(today, -13)
   const days = Math.round((Date.parse(today) - Date.parse(trendFrom)) / 86_400_000) + 1
   const sold = (r: Range) => Prisma.sql`SELECT i."productId", sum(i.qty)::int AS qty, sum(i."netTotal")::float8 AS total FROM "OrderItem" i JOIN "Order" o ON o.id = i."orderId" WHERE ${confirmed(r)} GROUP BY 1`
-  const [current, past, payments, hours, top, least, categories, cashiers, trendRows, types, estimate, stock, held, cancelled, feedback, [bills], later] = await Promise.all([
+  const [current, past, payments, hours, top, least, categories, cashiers, trendRows, types, estimate, stock, held, cancelled, feedback, [bills], later, given] = await Promise.all([
     headline(db, now), headline(db, before), moneyIn(db, now), hourly(db, now),
     db.$queryRaw<{ name: string; image: string | null; qty: number; total: number }[]>`SELECT p.name, p.image, s.qty, s.total FROM (${sold(now)}) s JOIN "Product" p ON p.id = s."productId" ORDER BY qty DESC, total DESC LIMIT 5`,
     db.$queryRaw<{ name: string; qty: number }[]>`SELECT p.name, COALESCE(s.qty, 0)::int AS qty FROM "Product" p LEFT JOIN (${sold(now)}) s ON p.id = s."productId" WHERE p.active AND p.available ORDER BY qty, COALESCE(s.total, 0), p.name LIMIT 5`,
     db.$queryRaw<{ name: string; qty: number; total: number }[]>`
       SELECT i."categoryName" AS name, sum(i.qty)::int AS qty, sum(i."netTotal")::float8 AS total FROM "OrderItem" i JOIN "Order" o ON o.id = i."orderId" WHERE ${confirmed(now)} GROUP BY 1 ORDER BY total DESC, name`,
     db.$queryRaw<{ name: string; bills: number; total: number }[]>`SELECT o."userName" AS name, count(*)::int AS bills, sum(o.total)::float8 AS total FROM "Order" o WHERE ${confirmed(now)} GROUP BY 1 ORDER BY total DESC`,
-    db.order.groupBy({ by: ['invoiceDate'], where: { status: 'confirmed', invoiceDate: { gte: trendFrom, lte: today } }, _sum: { total: true }, _count: true }),
-    db.order.groupBy({ by: ['type'], where: { status: 'confirmed', invoiceDate: { gte: from, lte: today } }, _count: true, _sum: { total: true } }),
+    db.order.groupBy({ by: ['invoiceDate'], where: { status: 'confirmed', compReason: null, invoiceDate: { gte: trendFrom, lte: today } }, _sum: { total: true }, _count: true }),
+    db.order.groupBy({ by: ['type'], where: { status: 'confirmed', compReason: null, invoiceDate: { gte: from, lte: today } }, _count: true, _sum: { total: true } }),
     profit(db, now),
     stockList(db),
     db.order.groupBy({ by: ['status'], where: { status: { in: ['held', 'open'] } }, _count: true, _sum: { total: true } }),
@@ -469,6 +486,7 @@ export async function dashboard(db: Tx, today: string, span: Span = 'day') {
         (count(*) FILTER (WHERE p = 'unpaid'))::int AS unpaid, (count(*) FILTER (WHERE p = 'partial'))::int AS partial
       FROM (SELECT CASE WHEN o.refunded > 0 AND o.refunded = o.total THEN 'refunded' WHEN o.due = 0 THEN 'paid' WHEN o.due >= o.total - o.refunded THEN 'unpaid' ELSE 'partial' END AS p FROM "Order" o WHERE ${confirmed(now)}) x`,
     db.partyPayment.aggregate({ where: { kind: 'customer', voidedAt: null, businessDate: { gte: now.from, lte: now.to } }, _sum: { amount: true } }),
+    givenSummary(db, now),
   ])
   return {
     feedback,
@@ -485,7 +503,7 @@ export async function dashboard(db: Tx, today: string, span: Span = 'day') {
     }),
     lowStock: stock.filter((s) => s.low).map((s) => ({ id: s.id, name: s.name, unit: s.unit, total: s.total, lowLevel: s.lowLevel })),
     due: await db.order.aggregate({ where: { status: 'confirmed', due: { gt: 0 } }, _count: true, _sum: { due: true } }).then((x) => ({ count: x._count, total: x._sum.due ?? 0 })),
-    bills, collected: { total: payments.reduce((a, p) => a + p.amount, 0), later: later._sum.amount ?? 0 },
+    given, bills, collected: { total: payments.reduce((a, p) => a + p.amount, 0), later: later._sum.amount ?? 0 },
     drafts: { count: held.reduce((a, h) => a + h._count, 0), total: held.reduce((a, h) => a + (h._sum.total ?? 0), 0) },
   }
 }

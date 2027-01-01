@@ -33,12 +33,14 @@ export const PRINT_LABEL: Record<PrintKind, string> = {
   payment: 'Payment receipt',
 }
 
-export type PayStatus = 'paid' | 'partial' | 'unpaid' | 'refunded'
-export const PAY_LABEL: Record<PayStatus, string> = { paid: 'Paid', partial: 'Partially paid', unpaid: 'Unpaid', refunded: 'Refunded' }
-type Money = Pick<OrderDTO, 'status' | 'total' | 'refunded' | 'due'>
+/** Complimentary is neither paid nor unpaid: nothing was ever asked for it. */
+export type PayStatus = 'paid' | 'partial' | 'unpaid' | 'refunded' | 'free'
+export const PAY_LABEL: Record<PayStatus, string> = { paid: 'Paid', partial: 'Partially paid', unpaid: 'Unpaid', refunded: 'Refunded', free: 'Complimentary' }
+type Money = Pick<OrderDTO, 'status' | 'total' | 'refunded' | 'due'> & { compReason?: string | null }
 /** Whether the money is in. It says nothing about the order, which is closed either way. Null without a bill, and for a cancelled one: nothing is to be paid. */
 export function payStatus(o: Money): PayStatus | null {
   if (o.status !== 'confirmed') return null
+  if (o.compReason) return 'free'
   if (o.refunded && o.refunded === o.total) return 'refunded'
   return !o.due ? 'paid' : o.due >= o.total - o.refunded ? 'unpaid' : 'partial'
 }
@@ -202,6 +204,13 @@ export type OrderDTO = {
   refunded: number
   /** Still to be paid. */
   due: number
+  /** Why it was given away; null for every other bill. */
+  compReason: string | null
+  compNote: string
+  /** Who allowed what is free on it. */
+  freeBy: string
+  /** What the free items would have cost the customer. */
+  worth: number
   userName: string
   createdAt: string
   createdWhen: string

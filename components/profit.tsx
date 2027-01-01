@@ -38,11 +38,13 @@ function Overview({ d }: { d: Data }) {
   const t = d.totals
   const known = d.products.filter((p) => p.costed)
   const by = (k: 'contribution' | 'margin') => [...known].sort((a, b) => (b[k] ?? 0) - (a[k] ?? 0))
+  const given = d.given.worth > 0 && <p className="num rounded-2xl bg-lavender-soft px-4 py-3 text-sm">Not in these figures: food given away with a menu value of {rupees(d.given.worth)}, which cost {rupees(d.given.cost)}. <Link href="/complimentary" className="font-semibold underline">See Complimentary</Link></p>
   if (!d.products.length) return <Card><Empty title="Nothing sold in this period">Choose other days.</Empty></Card>
   if (!known.length) return <Card><Empty title="No costs yet">Products need a recipe before their contribution can be worked out. <Link className="font-semibold underline" href="/inventory">Set recipes in Inventory</Link>. Bills made before that stay without a cost.</Empty></Card>
   const steps: [string, number, string?][] = [['Sales without GST', t.revenue], ['Ingredients', -t.ingredients], ['Packaging', -t.packaging], ['Other costs per piece', -t.other]]
   return (
     <div className="space-y-3">
+      {given}
       {d.uncosted.count > 0 && <p className="rounded-2xl bg-warning-soft px-4 py-3 text-sm text-warning">Sales of {rupees(d.uncosted.revenue)} from {d.uncosted.count} {d.uncosted.count === 1 ? 'product is' : 'products are'} left out here: there was no recipe when those bills were made. See Products sold.</p>}
       <div className="grid gap-3 lg:grid-cols-2">
         <Card>

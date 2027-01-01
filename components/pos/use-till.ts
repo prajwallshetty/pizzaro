@@ -4,6 +4,7 @@ import { calcDiscount, configKey, needsDiscountApproval, resolveLine } from '@/l
 import { newRef } from '@/lib/client'
 import { calcBill } from '@/lib/pricing'
 import type { Settings } from '@/lib/settings'
+import type { Comp } from './comp-form'
 import type { CartLine, DiscountChoice, Menu, OrderDTO, OrderType } from '@/lib/types'
 
 export type TillCustomer = NonNullable<OrderDTO['customer']>
@@ -73,7 +74,7 @@ export function useTill(menu: Menu, s: Settings, today: string) {
     const removed = (d.saved?.items ?? []).map((l) => ({ name: name(l), qty: (sent[l.itemId!] ?? 0) - (left.get(l.itemId!) ?? 0) })).filter((l) => l.qty > 0)
     return {
       changes: { added, removed, details: !!d.saved?.head && d.saved.head !== headOf(d) },
-      lines, off, totals, count: d.lines.reduce((a, l) => a + l.qty, 0),
+      lines, off, totals, /** What the menu asks for all of it, free or not, before GST is added. */ worth: good.reduce((a, r) => a + (r.unit || r.freeValue) * r.line.qty, 0), count: d.lines.reduce((a, l) => a + l.qty, 0),
       problem: problem ?? (soldOut ? `${soldOut.soldOut[0]} is sold out` : null) ?? off.problem,
       newFree: d.lines.some((l) => l.free && !l.itemId),
       needsApproval: needsDiscountApproval(d.discount.kind, off.bill, subtotal, s.pos.cashierMaxDiscountBps),
@@ -97,9 +98,14 @@ export function useTill(menu: Menu, s: Settings, today: string) {
     replace: (at: number, line: CartLine) =>
       edit((ls) => ls.map((l, i) => (i === at ? { ...line, itemId: configKey(l) === configKey(line) ? l.itemId : undefined } : l))),
     setQty: (at: number, qty: number) => edit((ls) => (qty < 1 ? ls.filter((_, i) => i !== at) : ls.map((l, i) => (i === at ? { ...l, qty: Math.min(99, qty) } : l)))),
-    payload: (mode: 'hold' | 'kitchen' | 'bill', payments: { method: string; amount: number; ref: string }[] = [], pin?: string, quoteId?: number) => ({
+    payload: (mode: 'hold' | 'kitchen' | 'bill', payments: { method: string; amount: number; ref: string }[] = [], pin?: string, quoteId?: number, comp?: Comp) => ({
       clientRef: d.clientRef, version: d.version, mode, type: d.type, tableName: d.type === 'dine_in' ? d.tableName : '', customerId: d.customer?.id ?? null,
       customerName: d.customerName, mobile: d.mobile, address: d.address, note: d.note, lines: d.lines, discount: d.discount, points: view.off.points, payments, expectedTotal: view.totals.total, pin, quoteId,
+      ...(comp && {
+        comp: { reason: comp.reason, note: comp.note }, expectedTotal: 0, payments: [], customerName: comp.name, mobile: comp.mobile,
+        // Typed over, it is somebody else than the customer chosen before.
+        customerId: comp.name === d.customerName && comp.mobile === d.mobile ? (d.customer?.id ?? null) : null,
+      }),
     }),
   }
 }

@@ -398,6 +398,12 @@ model Order {
   cost           Int     @default(0)
   /// Still to be paid. Goes down with payments and refunds; the bill itself stays as it is.
   due            Int     @default(0)
+  /// Set on a complimentary bill: why it was given away. Its total is always zero; the menu value is on the items.
+  compReason     String?
+  compNote       String  @default("")
+  /// Who allowed what is free on this bill, and whether with their PIN on someone else's screen.
+  freeBy         String  @default("")
+  freeByPin      Boolean @default(false)
 
   invoiceNo     String?   @unique
   invoiceDate   String?

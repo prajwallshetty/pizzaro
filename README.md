@@ -54,6 +54,7 @@ Environment variables, or lines in a `.env` file in this folder. [.env.example](
 | `/` | Search the menu |
 | `F2` / `F4` | Hold this order and start a new one |
 | `F6` | Orders on hold |
+| `F7` | Complimentary: give the whole bill away |
 | `F8` | Confirm with Pay later |
 | `F9` | Pay; then `1` cash, `2` UPI, `3` card and so on, `Enter` to confirm |
 
@@ -62,7 +63,7 @@ Environment variables, or lines in a `.env` file in this folder. [.env.example](
 - **An order is closed as soon as it is confirmed**, paid or not. Order status (closed, cancelled) and payment status (paid, partially paid, unpaid, refunded) are separate. Unpaid bills are under *Pending collections*, and collecting never opens the order again. There is no kitchen queue: the KOT goes out with the bill.
 - **Dine-in**: confirm with *Pay later* when the order is placed; the KOT prints and the bill waits under *Pending collections*. What the table orders afterwards is a new order with its own bill.
 - **Hold** keeps a cart for later; nothing prints. **Join**: open one order, then *On hold*, *Join*, to put two into one bill before confirming.
-- **Coupons** are typed in under *Discount*. **Complimentary** items are made and served but cost nothing.
+- **Coupons** are typed in under *Discount*. Single items can be made **Complimentary** in the item's own screen; for a whole bill see *Giving food away* below.
 - **Split**: by items into two bills (*Split*), or by amount, people or method while paying.
 - **After a bill is confirmed it cannot be edited.** A manager can cancel it while the shift is open, or refund all or part of it at any time.
 - **Deleting a bill** asks for the PIN of the person who is signed in (owner and manager, unless Settings says otherwise). It is cancelled first, then hidden from the lists. Its number is not used again, and it stays under *Orders, Deleted*, in the cancelled orders report and in the activity log. After the register is closed, refund the bill first.
@@ -78,6 +79,16 @@ These are the usual permissions; a super admin can change them.
 | Cashier | Billing, orders, customers, register, expenses, sold-out marks |
 | Kitchen staff | Sold-out marks |
 | Inventory manager | Inventory |
+
+## Giving food away
+
+*Complimentary* on the billing screen (`F7`), or next to *Pay now* and *Pay later*, gives the whole bill away. Choose why it is free; name, mobile and a note are optional. The KOT and a bill marked COMPLIMENTARY, NOT FOR PAYMENT print, the ingredients leave the stock and the order is closed.
+
+- **It is neither a sale nor a debt.** No payment is recorded, nothing waits under *Pending collections*, and it is left out of sales, bill counts, averages, GST amounts and the cash register. These bills have numbers of their own (`COMP/26-27/000001`), so the tax invoices stay without gaps. The GST register lists them with zero amounts; ask your accountant how free food is treated in your returns.
+- **Who may do it**: owner and manager. Everyone else needs the PIN of someone who may. A super admin can change this under Settings, *Permissions*. Who made the bill, who approved it and when is kept on the bill and in the activity log. Afterwards it can only be cancelled while the register is open, or deleted by someone who may delete bills.
+- **Reasons** are under Settings, *Billing rules*.
+- **Accounts**: the cost goes to *Complimentary and promotional food* instead of *Ingredients used*. Packaging is not kept in stock: it became an expense when it was bought, so its part is moved from there with *Packaging moved to complimentary*. Settings, *Billing rules* can leave the cost with the ingredients instead.
+- **The Complimentary page** shows how many orders were given away, their menu value (before GST is added) and what they cost in ingredients and packaging: by reason, product and person, per day, week and month. Single free items on paid bills are included as a reason of their own. The same figures are on the dashboard and, with Excel export, under *Reports*. Products without a recipe count as having no ingredient cost; the page says how many there were.
 
 ## Install it as an app
 

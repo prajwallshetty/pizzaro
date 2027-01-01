@@ -99,7 +99,7 @@ export async function invoicePdf(o: OrderDTO, s: Settings, open = false, feedbac
   const W = width(d)
   const right = { width: 220, align: 'right' as const }
   const left = letterhead(d, shop, await logoBytes(shop.logo || s.shop.logo))
-  let y = say(d, shop.gstin && taxed ? 'Tax invoice' : 'Bill', M + W - 220, M, { ...right, b: true, size: 17 }) + 4
+  let y = say(d, o.compReason ? 'Complimentary bill' : shop.gstin && taxed ? 'Tax invoice' : 'Bill', M + W - 220, M, { ...right, b: true, size: 17 }) + 4
   y = say(d, o.invoiceNo ?? '', M + W - 220, y, { ...right, b: true, size: 10 }) + 2
   y = say(d, o.confirmedWhen ?? '', M + W - 220, y, right) + 2
   y = say(d, `Order ${o.orderNo}, ${TYPE_LABEL[o.type]}${o.tableName && `, table ${o.tableName}`}`, M + W - 220, y, right)
@@ -117,14 +117,14 @@ export async function invoicePdf(o: OrderDTO, s: Settings, open = false, feedbac
   const cols: [string, number, boolean][] = taxed ? [['Item', W - 280, false], ['HSN', 50, false], ['GST', 40, true], ['Qty', 40, true], ['Rate', 70, true], ['Amount', 80, true]] : [['Item', W - 190, false], ['Qty', 40, true], ['Rate', 70, true], ['Amount', 80, true]]
   const head = (at: number) => row(d, at, cols.map(([t, w, r]) => ({ t, w, right: r })), { b: true })
   y = head(y)
-  for (const i of o.items) {
+  for (const i of o.items.map((x) => (o.compReason ? { ...x, unitPrice: x.freeValue, lineTotal: x.freeValue * x.qty, freeValue: 0 } : x))) {
     const more = [...(i.config.choices.length ? i.parts.map((p) => p.name) : []), ...i.mods.map((m) => m.name), ...(i.freeValue ? [`complimentary, worth ${money(i.freeValue)}`] : [])].join(', ')
     const name = [i.name, i.size].filter(Boolean).join(', ') + (more && `\n${more}`)
     const v = [name, ...(taxed ? [i.hsn ?? '', pct(i.gstBps)] : []), String(i.qty), money(i.unitPrice), money(i.lineTotal)]
     y = row(d, y, cols.map(([, w, r], n) => ({ t: v[n], w, right: r })), { again: head })
   }
 
-  const sums: [string, number][] = [['Subtotal', o.subtotal], [o.discountLabel || 'Discount', -o.billDiscount], ['Loyalty points', -o.pointsDiscount], ...(taxed ? ([['Taxable value', o.taxable], ['CGST', o.cgst], ['SGST', o.sgst]] as [string, number][]) : []), ['Round off', o.roundOff]]
+  const sums: [string, number][] = o.compReason ? [['Original menu value', o.worth], ['Complimentary discount', -o.worth]] : [['Subtotal', o.subtotal], [o.discountLabel || 'Discount', -o.billDiscount], ['Loyalty points', -o.pointsDiscount], ...(taxed ? ([['Taxable value', o.taxable], ['CGST', o.cgst], ['SGST', o.sgst]] as [string, number][]) : []), ['Round off', o.roundOff]]
   const shown = sums.filter(([l, v]) => v || l === 'Subtotal')
   if (y + shown.length * 14 + 120 > bottom(d)) (d.addPage(), (y = M))
   y += 10
@@ -132,7 +132,7 @@ export async function invoicePdf(o: OrderDTO, s: Settings, open = false, feedbac
   const sx = M + W - 220
   for (const [l, v] of shown) (say(d, l, sx, y, { color: SOFT, width: 130 }), say(d, money(v), sx + 120, y, { width: 100, align: 'right' }), (y += 14))
   d.moveTo(sx, y + 1).lineTo(M + W, y + 1).lineWidth(1.4).strokeColor(INK).stroke()
-  say(d, 'Total', sx, y + 7, { b: true, size: 12 })
+  say(d, o.compReason ? 'Payable' : 'Total', sx, y + 7, { b: true, size: 12 })
   say(d, `₹${money(o.total)}`, sx + 60, y + 7, { b: true, size: 12, width: 160, align: 'right' })
   y += 28
   if (taxed && o.gstInclusive) y = say(d, 'Prices include GST', sx, y, { size: 7.5, color: SOFT, width: 220, align: 'right' })
@@ -150,7 +150,7 @@ export async function invoicePdf(o: OrderDTO, s: Settings, open = false, feedbac
   }
   ly = say(d, `In words: ${inWords(o.total)}`, M, ly, { width: 260, size: 8.5 }) + 4
   const pay = o.status === 'confirmed' ? payStatus(o) : null
-  if (pay) ly = say(d, { paid: 'PAID', partial: 'PARTIALLY PAID', unpaid: 'PAYMENT PENDING', refunded: 'REFUNDED' }[pay], M, ly, { width: 260, size: 10, b: true }) + 2
+  if (pay) ly = say(d, { paid: 'PAID', partial: 'PARTIALLY PAID', unpaid: 'PAYMENT PENDING', refunded: 'REFUNDED', free: 'COMPLIMENTARY - NOT FOR PAYMENT' }[pay], M, ly, { width: 260, size: 10, b: true }) + 2
   const got = received(o)
   if (got.length) ly = say(d, `Paid by ${got.map((p) => `${payLabel(s.payments, p.method)} ${money(p.amount)}`).join(', ')}`, M, ly, { width: 260, size: 8.5 }) + 4
   if (pay && o.due) ly = say(d, `Still to be paid: ₹${money(o.due)}`, M, ly, { width: 260, size: 8.5, b: true }) + 4

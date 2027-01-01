@@ -56,6 +56,7 @@ export function Dashboard({ first, cloud }: { first: OutputOf<'dashboard.get'>; 
             <Fact icon={<ArrowDownRight />} label="Refunds" value={rupees(d.now.refunds)} />
             <Fact icon={<XCircle />} label="Cancelled" value={`${d.cancelled.count}, ${rupees(d.cancelled.total)}`} />
           </div>
+          <Given g={d.given} span={now} />
           <div className="grid gap-3 lg:grid-cols-2">
             <Card>
               <CardTitle title={d.span === 'month' ? 'Sales this month' : 'Sales, last 14 days'} hint={`${rupees(d.trend.reduce((a, t) => a + t.total, 0))} in total`} />
@@ -156,6 +157,27 @@ const Fact = ({ icon, label, value }: { icon: ReactNode; label: string; value: s
 function Count({ label, value, note, href }: { label: string; value: string; note?: string; href?: string }) {
   const body = <><span className="block text-sm leading-tight font-semibold text-muted-foreground">{label}</span><b className="mt-1 block text-xl font-extrabold tracking-tight">{value}</b>{note && <span className={cn('block text-xs text-muted-foreground', href && 'underline')}>{note}</span>}</>
   return href ? <Link href={href}>{body}</Link> : <div>{body}</div>
+}
+
+/** Food given away: never part of the sales or of what customers owe. */
+function Given({ g, span }: { g: OutputOf<'dashboard.get'>['given']; span: string }) {
+  return (
+    <Card>
+      <CardTitle title="Complimentary" hint={`${span}, not counted as sales`}><Link href="/complimentary" className="text-sm font-bold underline">Details</Link></CardTitle>
+      <div className="num grid grid-cols-2 gap-4 sm:grid-cols-4">
+        <Count label="Complimentary orders" value={String(g.orders)} note={g.bills > g.orders ? `and free items on ${g.bills - g.orders} ${g.bills - g.orders === 1 ? 'paid bill' : 'paid bills'}` : undefined} />
+        <Count label="Free food, menu value" value={rupees(g.worth)} />
+        <Count label="Actual cost" value={rupees(g.cost)} note={g.uncosted ? `${g.uncosted} ${g.uncosted === 1 ? 'item has' : 'items have'} no recipe, so it is more` : undefined} />
+        <Count label="Ingredients / packaging" value={`${rupees(g.ingredients)} / ${rupees(g.packaging + g.other)}`} />
+      </div>
+      {g.bills > 0 && (
+        <div className="num mt-4 grid gap-x-8 gap-y-4 border-t pt-4 text-sm sm:grid-cols-2">
+          <div><p className="mb-2 font-bold">Given most often</p><ul className="space-y-1.5">{g.top.map((p) => <li key={p.name} className="flex justify-between gap-3"><span className="truncate">{p.name}</span><b>{p.qty}</b></li>)}</ul></div>
+          <div><p className="mb-2 font-bold">Cost by reason</p><ul className="space-y-1.5">{g.reasons.map((r) => <li key={r.name} className="flex justify-between gap-3"><span className="truncate">{r.name} <span className="text-muted-foreground">menu value {rupees(r.worth)}</span></span><b>{rupees(r.cost)}</b></li>)}</ul></div>
+        </div>
+      )}
+    </Card>
+  )
 }
 
 /** One measure, largest first. */

@@ -29,11 +29,12 @@ export function ReceiptFeed({ order, job, method }: { order: OrderDTO; job: JobD
         <div key={job?.id ?? 0} className="receipt-feed receipt-edge num space-y-2 bg-white px-4 pt-4 pb-5 font-mono text-xs">
           <p className="text-center font-bold uppercase">{order.shop?.name}<span className="block font-normal normal-case">{order.invoiceNo}</span></p>
           <ul className="space-y-0.5 border-y border-dashed border-foreground/30 py-2">
-            {order.items.slice(0, SHOWN).map((i) => <li key={i.id} className="flex gap-2"><span className="min-w-0 flex-1 truncate">{i.qty} x {i.name}</span><span>{money(i.lineTotal)}</span></li>)}
+            {order.items.slice(0, SHOWN).map((i) => <li key={i.id} className="flex gap-2"><span className="min-w-0 flex-1 truncate">{i.qty} x {i.name}</span><span>{money(order.compReason ? i.freeValue * i.qty : i.lineTotal)}</span></li>)}
             {more > 0 && <li>and {more} more</li>}
           </ul>
-          <p className="flex justify-between gap-3"><span>{received(order).length ? 'Paid by' : 'Payment'}</span><span>{[...new Set([...received(order).map((p) => method(p.method)), ...(order.due ? ['pending'] : [])])].join(' and ') || 'Free'}</span></p>
-          <p className="flex items-baseline justify-between gap-3 text-base font-bold"><span>TOTAL</span><span>{rupees(order.total)}</span></p>
+          {order.compReason && <p className="flex justify-between gap-3"><span>Complimentary discount</span><span>-{money(order.worth)}</span></p>}
+          <p className="flex justify-between gap-3"><span>{received(order).length ? 'Paid by' : 'Payment'}</span><span>{[...new Set([...received(order).map((p) => method(p.method)), ...(order.due ? ['pending'] : [])])].join(' and ') || (order.compReason ? 'Not for payment' : 'Free')}</span></p>
+          <p className="flex items-baseline justify-between gap-3 text-base font-bold"><span>{order.compReason ? 'PAYABLE' : 'TOTAL'}</span><span>{rupees(order.total)}</span></p>
         </div>
       </div>
     </div>

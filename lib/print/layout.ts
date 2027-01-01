@@ -127,7 +127,10 @@ export function receiptDoc(o: OrderDTO, s: Settings, columns: number, opts: Opts
   const compact = s.receipt.template === 'compact'
   const detailed = s.receipt.template === 'detailed'
   const shop = header(b, s, o, opts.logo)
-  b.line(!o.invoiceNo ? 'ESTIMATE - NOT A BILL' : shop.gstin && o.taxGroups.length ? 'TAX INVOICE' : 'BILL', { center: true, bold: true })
+  // Shown at menu prices with all of it taken off again, so nobody takes it for a bill that is still open.
+  const comp = !!o.compReason
+  if (comp) b.line('COMPLIMENTARY', { center: true, bold: true, big: true }).line('NOT FOR PAYMENT', { center: true, bold: true })
+  else b.line(!o.invoiceNo ? 'ESTIMATE - NOT A BILL' : shop.gstin && o.taxGroups.length ? 'TAX INVOICE' : 'BILL', { center: true, bold: true })
   if (o.status === 'cancelled') b.line('*** CANCELLED ***', { center: true, bold: true, big: true })
   if (opts.reprint) b.line('(Duplicate copy)', { center: true })
   if (o.invoiceNo) b.line(`Invoice: ${o.invoiceNo}`)
@@ -146,7 +149,7 @@ export function receiptDoc(o: OrderDTO, s: Settings, columns: number, opts: Opts
   if (wide) b.rows.push({ text: 'Item'.padEnd(nameW) + cells('Qty', 'Rate', 'Amount'), bold: true })
   else b.pair('Item', 'Amount', { bold: true })
   b.rule()
-  for (const i of o.items) {
+  for (const i of o.items.map((x) => (comp ? { ...x, unitPrice: x.freeValue, lineTotal: x.freeValue * x.qty } : x))) {
     const name = i.size ? `${i.name} (${i.size})` : i.name
     if (wide)
       wrap(name, nameW - 1).forEach((t, n) =>
@@ -156,27 +159,32 @@ export function receiptDoc(o: OrderDTO, s: Settings, columns: number, opts: Opts
     if (i.config.choices.length) for (const p of i.parts) b.line(`- ${p.name}`, {}, 2)
     if (compact && i.mods.length) b.line(`+ ${i.mods.map((m) => m.name).join(', ')}`, {}, 2)
     if (!compact) for (const m of i.mods) b.line(`+ ${m.name}${m.price ? ` @ ${money(m.price)}` : ''}`, {}, 2)
-    if (i.freeValue) b.line('Complimentary', {}, 2)
+    if (i.freeValue && !comp) b.line('Complimentary', {}, 2)
     if (detailed) b.line([i.hsn && `HSN ${i.hsn}`, `GST ${pct(i.gstBps)}`].filter(Boolean).join('  '), {}, 2)
   }
-  b.rule().pair('Subtotal', money(o.subtotal))
-  if (o.billDiscount) b.pair(o.discountLabel || 'Discount', `-${money(o.billDiscount)}`)
-  if (o.pointsDiscount) b.pair(`Loyalty points (${o.points})`, `-${money(o.pointsDiscount)}`)
-  if (o.taxGroups.length) {
-    if (o.discount || o.gstInclusive || detailed) b.pair('Taxable value', money(o.taxable))
-    for (const g of o.taxGroups) {
-      if (detailed && o.taxGroups.length > 1) b.line(`On ${money(g.taxable)}:`)
-      b.pair(`CGST @ ${pct(g.bps / 2)}`, money(g.cgst)).pair(`SGST @ ${pct(g.bps / 2)}`, money(g.sgst))
+  if (comp) {
+    b.rule().pair('Original menu value', money(o.worth)).pair('Complimentary discount', `-${money(o.worth)}`)
+    b.rule('=').pair('AMOUNT PAYABLE', `Rs.${money(o.total)}`, { bold: true, big: true }).rule('=').line('COMPLIMENTARY - NOT FOR PAYMENT', { center: true, bold: true })
+  } else {
+    b.rule().pair('Subtotal', money(o.subtotal))
+    if (o.billDiscount) b.pair(o.discountLabel || 'Discount', `-${money(o.billDiscount)}`)
+    if (o.pointsDiscount) b.pair(`Loyalty points (${o.points})`, `-${money(o.pointsDiscount)}`)
+    if (o.taxGroups.length) {
+      if (o.discount || o.gstInclusive || detailed) b.pair('Taxable value', money(o.taxable))
+      for (const g of o.taxGroups) {
+        if (detailed && o.taxGroups.length > 1) b.line(`On ${money(g.taxable)}:`)
+        b.pair(`CGST @ ${pct(g.bps / 2)}`, money(g.cgst)).pair(`SGST @ ${pct(g.bps / 2)}`, money(g.sgst))
+      }
     }
+    if (o.roundOff) b.pair('Round off', money(o.roundOff))
+    b.rule('=').pair('TOTAL', `Rs.${money(o.total)}`, { bold: true, big: true }).rule('=')
+    if (o.taxGroups.length && o.gstInclusive) b.line('Prices include GST')
+    for (const p of received(o)) b.pair(`Paid by ${payLabel(s.payments, p.method)}${p.ref && ` (${p.ref})`}`, money(p.amount))
+    for (const r of o.refunds) b.pair(`Refunded ${r.number}`, `-${money(r.amount)}`)
+    const pay = o.status === 'confirmed' ? payStatus(o) : null
+    if (pay === 'unpaid' || pay === 'partial') b.pair('TO BE PAID', `Rs.${money(o.due)}`, { bold: true }).line(pay === 'unpaid' ? 'PAYMENT PENDING' : 'PARTIALLY PAID', { center: true, bold: true, big: true })
+    else if (pay) b.line(pay === 'paid' ? 'PAID' : 'REFUNDED', { center: true, bold: true })
   }
-  if (o.roundOff) b.pair('Round off', money(o.roundOff))
-  b.rule('=').pair('TOTAL', `Rs.${money(o.total)}`, { bold: true, big: true }).rule('=')
-  if (o.taxGroups.length && o.gstInclusive) b.line('Prices include GST')
-  for (const p of received(o)) b.pair(`Paid by ${payLabel(s.payments, p.method)}${p.ref && ` (${p.ref})`}`, money(p.amount))
-  for (const r of o.refunds) b.pair(`Refunded ${r.number}`, `-${money(r.amount)}`)
-  const pay = o.status === 'confirmed' ? payStatus(o) : null
-  if (pay === 'unpaid' || pay === 'partial') b.pair('TO BE PAID', `Rs.${money(o.due)}`, { bold: true }).line(pay === 'unpaid' ? 'PAYMENT PENDING' : 'PARTIALLY PAID', { center: true, bold: true, big: true })
-  else if (pay) b.line(pay === 'paid' ? 'PAID' : 'REFUNDED', { center: true, bold: true })
   if (o.customer && o.pointsEarned) b.line(`Points earned: ${o.pointsEarned}`)
   // The last thing on the paper, below everything that has to be there.
   if (o.quote) (b.rows.push({ text: '' }), b.line(`"${o.quote}"`, { center: true }))
@@ -281,7 +289,8 @@ export function dayDoc(d: DayReportData, day: string, s: Settings, columns: numb
   part('SALES').pair('Item total', money(d.gross)).pair('Discounts', money(-d.discount)).pair('GST', money(d.cgst + d.sgst)).pair('Round off', money(d.roundOff))
   b.pair(`Sales (${d.bills} bills)`, money(d.sales), { bold: true }).pair('Refunds', money(-d.refunded)).pair('NET SALES', money(d.net), { bold: true, big: true }).pair('Average bill', money(d.average))
   if (d.cancelled.count) b.pair(`Cancelled (${d.cancelled.count})`, money(d.cancelled.amount))
-  if (d.free) b.pair('Given free, worth', money(d.free))
+  if (d.free) b.pair(`Given free${d.given?.bills ? ` (${d.given.bills} ${d.given.bills === 1 ? 'bill' : 'bills'})` : ''}, worth`, money(d.free))
+  if (d.given?.cost) b.pair('Given free, what it cost', money(d.given.cost))
   part('PAYMENTS')
   for (const p of d.payments) b.pair(payLabel(s.payments, p.method), money(p.amount - p.refunded))
   for (const [title, rows] of [['ORDER TYPES', d.types], ['CATEGORIES', d.categories], ['CASHIERS', d.cashiers], ['BEST SELLERS', d.top]] as const) {

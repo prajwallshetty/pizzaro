@@ -79,6 +79,11 @@ export const settingsSchema = z.object({
     defaultId: z.number().int().positive().nullable(),
     onKot: z.boolean(),
   }),
+  comp: z.object({
+    reasons: z.array(text(40).min(1)).min(1, 'Keep at least one reason for complimentary bills').max(30).refine((r) => new Set(r.map((x) => x.toLowerCase())).size === r.length, 'Two complimentary reasons are the same'),
+    /** Where the cost goes in the accounts: an expense of its own, or left with the ingredients used. */
+    ledger: z.enum(['expense', 'cogs']),
+  }),
   accounts: z.object({ lockedUntil: z.string().regex(/^(\d{4}-\d\d-\d\d)?$/) }),
   backup: z.object({
     keepDays: z.number().int().min(7).max(365),
@@ -129,6 +134,7 @@ Thank you for choosing {shop_name}.`,
   },
   feedback: { enabled: true, caption: 'How was your food and service?\nScan to rate your visit' },
   quotes: { enabled: true, categories: [...QUOTE_CATEGORIES], defaultId: null, onKot: false },
+  comp: { reasons: ['Family', 'Friends', 'Owner', 'Management', 'Staff meal', 'Guest / VIP', 'Promotional', 'Marketing', 'Customer goodwill', 'Other'], ledger: 'expense' },
   accounts: { lockedUntil: '' },
   backup: { keepDays: 30, folder: '' },
   permissions: {},

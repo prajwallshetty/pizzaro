@@ -1,6 +1,7 @@
 import { TYPE_LABEL, ORDER_TYPES } from '../types'
 import { addDays, businessDate } from '../time'
 import { audit, getSettings, inTx, type DB, type Prisma, type Tx } from './db'
+import { addUp, givenRows } from './given'
 import { enqueue, receiptPrinter } from './jobs'
 import { paymentTotals } from './reports'
 import { outstandingAt, type Outstanding } from './dues'
@@ -19,7 +20,10 @@ export type DayReportData = {
   refunded: number
   net: number
   average: number
+  /** Menu value of what was given away. */
   free: number
+  /** Whole complimentary bills, and what everything given away cost. Missing in older reports. */
+  given?: { bills: number; cost: number }
   cancelled: { count: number; amount: number }
   payments: { method: string; amount: number; refunded: number }[]
   types: Line[]
@@ -38,7 +42,7 @@ const PARTY_LABEL: Record<string, string> = { customer: 'Dues received', supplie
 
 /** Everything that happened on one business day, over all shifts. */
 export async function dayReport(db: Tx, date: string): Promise<DayReportData> {
-  const billed = { status: 'confirmed' as const, invoiceDate: date }
+  const billed = { status: 'confirmed' as const, compReason: null, invoiceDate: date }
   const a = (await db.order.aggregate({ where: billed, _count: true, _sum: { subtotal: true, discount: true, taxable: true, cgst: true, sgst: true, roundOff: true, total: true } }))
   const sum = a._sum
   const refunds = await refundsBy(db, { businessDate: date })
@@ -49,7 +53,7 @@ export async function dayReport(db: Tx, date: string): Promise<DayReportData> {
   const items = { order: billed }
   const categories = await db.orderItem.groupBy({ by: ['categoryName'], where: items, _sum: { qty: true, netTotal: true } })
   const products = await db.orderItem.groupBy({ by: ['name'], where: items, _sum: { qty: true, netTotal: true }, orderBy: [{ _sum: { qty: 'desc' } }, { name: 'asc' }], take: 10 })
-  const given = await db.orderItem.findMany({ where: { ...items, freeValue: { gt: 0 } }, select: { freeValue: true, qty: true } })
+  const given = addUp(await givenRows(db, { from: date, to: date }))
   const expenses = await db.expense.groupBy({ by: ['category'], where: { businessDate: date, voidedAt: null }, _sum: { amount: true }, orderBy: { category: 'asc' } })
   const parties = await db.partyPayment.groupBy({ by: ['kind'], where: { businessDate: date, voidedAt: null, kind: { not: 'settlement' } }, _sum: { amount: true }, orderBy: { kind: 'asc' } })
   const shifts = await db.shift.findMany({ where: { businessDate: date }, orderBy: { id: 'asc' } })
@@ -60,7 +64,7 @@ export async function dayReport(db: Tx, date: string): Promise<DayReportData> {
   return {
     bills: a._count, gross: sum.subtotal ?? 0, discount: sum.discount ?? 0, taxable: sum.taxable ?? 0, cgst: sum.cgst ?? 0, sgst: sum.sgst ?? 0, roundOff: sum.roundOff ?? 0,
     sales, refunded, net: sales - refunded, average: a._count ? Math.round(sales / a._count) : 0,
-    free: given.reduce((n, i) => n + i.freeValue * i.qty, 0),
+    free: given.worth, given: { bills: given.orders, cost: given.cost },
     cancelled: { count: cancelled._count, amount: cancelled._sum.total ?? 0 },
     payments: paid.map((p) => ({ method: p.method, amount: p.amount, refunded: refunds.find((r) => r.method === p.method)?.amount ?? 0 })),
     types: ORDER_TYPES.flatMap((t) => types.filter((x) => x.type === t).map((x) => ({ name: TYPE_LABEL[t], count: x._count, amount: x._sum.total ?? 0 }))),

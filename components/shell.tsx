@@ -1,6 +1,6 @@
 'use client'
 import {
-  Banknote, BookOpenText, CalendarCheck, CalendarClock, ChartColumn, ClipboardList, LayoutGrid, LogOut, Menu as MenuIcon, Package, Plus, Printer, Quote, Percent, ReceiptIndianRupee, ScanLine, Settings, Star, UserCog, Users, UtensilsCrossed, KeyRound, CloudOff,
+  Banknote, BookOpenText, CalendarCheck, CalendarClock, ChartColumn, ClipboardList, LayoutGrid, LogOut, Menu as MenuIcon, Package, Plus, Printer, Quote, Percent, ReceiptIndianRupee, ScanLine, Settings, Star, UserCog, Users, UtensilsCrossed, KeyRound, CloudOff, Gift,
 } from 'lucide-react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
@@ -35,6 +35,7 @@ const NAV: { href: string; label: string; icon: typeof Plus; perm: Perm }[] = [
   { href: '/attendance', label: 'Attendance and pay', icon: CalendarCheck, perm: 'attendance' },
   { href: '/feedback', label: 'Feedback', icon: Star, perm: 'reports' },
   { href: '/profit', label: 'Profitability', icon: Percent, perm: 'reports' },
+  { href: '/complimentary', label: 'Complimentary', icon: Gift, perm: 'reports' },
   { href: '/reports', label: 'Reports', icon: ChartColumn, perm: 'reports' },
   { href: '/staff', label: 'Staff and log', icon: UserCog, perm: 'audit' },
   { href: '/printers', label: 'Printer settings', icon: Printer, perm: 'settings' },

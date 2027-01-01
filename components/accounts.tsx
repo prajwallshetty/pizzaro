@@ -176,7 +176,7 @@ function SettleForm({ w, today, onClose }: { w: { method: string; name: string; 
   )
 }
 
-const ENTRY: Record<string, string> = { sale: 'Bill', refund: 'Refund', purchase: 'Purchase', expense: 'Expense', payment: 'Payment', stock: 'Stock', cash: 'Cash register', payroll: 'Salary', manual: 'By hand', opening: 'Opening', reversal: 'Undone' }
+const ENTRY: Record<string, string> = { sale: 'Bill', refund: 'Refund', purchase: 'Purchase', expense: 'Expense', payment: 'Payment', stock: 'Stock', cash: 'Cash register', payroll: 'Salary', manual: 'By hand', given: 'Given free', opening: 'Opening', reversal: 'Undone' }
 function Journal({ range, cloud }: { range: Range; cloud: boolean }) {
   const [q, setQ] = useState('')
   const f = { ...range, q: useDebounced(q.trim()) || undefined }

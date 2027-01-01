@@ -25,20 +25,23 @@ const need = async (db: DB, user: SessionUser, perm: 'bill.cancel' | 'bill.refun
 export const sales = {
   'orders.save': command('pos', saveSchema.and(z.object({ pin })), async ({ db, input: { pin: p, ...o }, user, now }) => {
     const by = await approver(db, user, 'discount.any', p)
-    const byFree = o.lines.some((l) => l.free) ? await approver(db, user, 'bill.free', p) : null
-    const r = await saveOrder(db, o, user, { discount: !!by, free: !!byFree }, now)
+    const byFree = o.comp || o.lines.some((l) => l.free) ? await approver(db, user, 'bill.free', p) : null
+    const r = await saveOrder(db, o, user, { discount: !!by, free: !!byFree, freeBy: byFree && byFree.id !== user.id ? byFree.name : undefined }, now)
     const helper = [by, byFree].find((x) => x && x.id !== user.id)
     if (p && helper) await audit(db, user, 'bill.approved', `Order ${r.order.orderNo}: approved by ${helper.name}`, { orderId: r.order.id })
     return r
   }),
   'orders.get': query('pos', byId, async ({ db, input }) => getOrder(db, input.id)),
-  'orders.detail': query('pos', byId, async ({ db, input }) => {
+  'orders.detail': query('pos', byId, async ({ db, input, user }) => {
     const order = await getOrder(db, input.id)
     const jobs = await jobsForOrder(db, input.id)
     const kots = await db.kot.findMany({ where: { orderId: input.id }, orderBy: { id: 'asc' } })
     const log = await db.auditLog.findMany({ where: { orderId: input.id }, orderBy: { id: 'asc' } })
+    const items = can(user, 'reports') && order.worth ? await db.orderItem.findMany({ where: { orderId: order.id, freeValue: { gt: 0 } }, select: { cost: true, packCost: true, otherCost: true } }) : null
     return {
       order, jobs,
+      /** What the free items cost the restaurant, for people who see reports. */
+      given: items && order.status === 'confirmed' ? { ingredients: items.reduce((a, i) => a + (i.cost ?? 0), 0), packaging: items.reduce((a, i) => a + (i.packCost ?? 0) + (i.otherCost ?? 0), 0), uncosted: items.some((i) => !i.cost) } : null,
       kots: kots.map((k) => ({ id: k.id, number: k.number, kind: k.kind, when: formatWhen(k.at), lines: k.lines as KotLine[] })),
       log: log.map((l) => ({ id: l.id, when: formatWhen(l.at), user: l.userName, text: l.summary })),
     }

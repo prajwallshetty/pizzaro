@@ -94,6 +94,17 @@ export const postSale = (tx: Tx, o: Bill, payments: { method: string; amount: nu
   })
 }
 
+/**
+ * Move the cost of what was given away out of the cost of what was sold. Packaging is not kept in
+ * stock: it became an expense when it was bought, so its part only moves from there. No sale, no
+ * GST and no money is posted for any of it.
+ */
+export const postGiven = (tx: Tx, o: { id: number; invoiceNo: string | null }, cost: { ingredients: number; packaging: number }, why: string, date: string, user: string, at: number) =>
+  post(tx, {
+    date, kind: 'given', source: `given:${o.id}`, memo: `Complimentary on ${o.invoiceNo}: ${why}`, user, at,
+    sides: [{ account: 'given', amount: cost.ingredients + cost.packaging }, { account: 'cogs', amount: -cost.ingredients }, { account: 'given_pack', amount: -cost.packaging }],
+  })
+
 type Back = { id: number; number: string; method: string; amount: number; offDue: number; taxable: number; cgst: number; sgst: number; businessDate: string; userName: string }
 export const postRefund = (tx: Tx, r: Back, customerId: number | null, at: number) =>
   post(tx, {

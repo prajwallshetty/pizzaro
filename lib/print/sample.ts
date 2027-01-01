@@ -16,10 +16,14 @@ export function sampleOrder(s: Settings): OrderDTO {
     id: 0, clientRef: '', version: 1, orderNo: `${s.numbering.orderPrefix}012`, businessDate: '', type: 'takeaway', status: 'confirmed', tableName: '', customer: null, customerName: '', mobile: '', address: '', note: '',
     subtotal: t.subtotal, discountChoice: { kind: 'none', value: 0, offerId: null }, discountLabel: '', couponCode: '', billDiscount: 0, points: 0, pointsDiscount: 0, discount: 0, taxable: t.taxable, cgst: t.cgst, sgst: t.sgst, roundOff: t.roundOff, total: t.total,
     gstInclusive: s.tax.inclusive, taxGroups: t.groups, invoiceNo: `${s.numbering.invoicePrefix}/26-27/000012`, shop: s.shop, pointsEarned: 0, refunded: 0, due: 0, collected: [], userName: 'Cashier', createdAt: '', createdWhen: '', confirmedWhen: '01 Jan, 7:30 pm',
-    shiftOpen: true, cancelledWhen: null, cancelReason: null, cancelledBy: null, deletedWhen: null, deletedBy: null, mergedIntoId: null, quote: s.quotes.enabled ? 'Slow down. Taste this moment.' : '', items, payments: [{ method: 'upi', amount: t.total, ref: '' }], refunds: [],
+    shiftOpen: true, cancelledWhen: null, cancelReason: null, cancelledBy: null, compReason: null, compNote: '', freeBy: '', worth: 0, deletedWhen: null, deletedBy: null, mergedIntoId: null, quote: s.quotes.enabled ? 'Slow down. Taste this moment.' : '', items, payments: [{ method: 'upi', amount: t.total, ref: '' }], refunds: [],
   }
 }
 export const sampleCancelled = (s: Settings): OrderDTO => ({ ...sampleOrder(s), status: 'cancelled', cancelledWhen: '01 Jan, 7:42 pm', cancelReason: 'Wrong item entered', cancelledBy: 'Manager' })
+export const sampleFree = (s: Settings): OrderDTO => {
+  const o = sampleOrder(s)
+  return { ...o, invoiceNo: 'COMP/26-27/000007', compReason: 'Family', worth: o.subtotal, items: o.items.map((i) => ({ ...i, freeValue: i.unitPrice, unitPrice: 0, lineTotal: 0 })), subtotal: 0, cgst: 0, sgst: 0, taxable: 0, roundOff: 0, total: 0, taxGroups: [], payments: [] }
+}
 export const sampleRefund = (s: Settings): RefundDTO => {
   const half = calcBill([{ unit: 339_00, qty: 1, gstBps: s.tax.defaultBps }], 0, s.tax)
   return { id: 0, number: `${s.numbering.refundPrefix}/26-27/000003`, amount: half.total, taxable: half.taxable, cgst: half.cgst, sgst: half.sgst, method: 'cash', offDue: 0, reason: 'Item was cold', items: [{ itemId: 0, name: 'Paneer Curry - Full', qty: 1, amount: half.total }], userName: 'Cashier', when: '01 Jan, 8:05 pm' }

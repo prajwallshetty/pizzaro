@@ -5,8 +5,8 @@ import { AppError } from '../errors'
 import { calcBill, taxInside, type TaxGroup, rupees } from '../pricing'
 import type { Settings } from '../settings'
 import { businessDate, financialYear, formatWhen, localDate } from '../time'
-import { payLabel, payStatus, type CartLine, type KotLine, type Menu, type Mod, type OrderDTO, type Part } from '../types'
-import { ON_ACCOUNT, post, postRefund, postSale, reverse } from './books'
+import { payLabel, payStatus, type PayStatus, type CartLine, type KotLine, type Menu, type Mod, type OrderDTO, type Part } from '../types'
+import { ON_ACCOUNT, post, postRefund, postGiven, postSale, reverse } from './books'
 import { audit, getSettings, inTx, isUniqueError, nextNumber, type Actor, type DB, type Prisma, type Tx } from './db'
 import { undoCollections } from './money'
 import { enqueue, enqueueKot, receiptPrinter } from './jobs'
@@ -44,6 +44,8 @@ export const saveSchema = z.object({
   /** The version this screen last saw; 0 for a new order. Stops two tills overwriting each other. */
   version: z.number().int().min(0),
   mode: z.enum(['hold', 'kitchen', 'bill']),
+  /** Give the whole bill away. Everything on it is free, whatever else this says about discounts. */
+  comp: z.object({ reason: text(40).min(1, 'Choose a reason'), note: text(140).default('') }).optional(),
   type: z.enum(['dine_in', 'takeaway', 'pickup', 'delivery']),
   tableName: text(12),
   customerId: id.nullable(),
@@ -115,12 +117,14 @@ async function holdShift(tx: Tx): Promise<{ id: number } | undefined> {
   return (await tx.$queryRaw<{ id: number }[]>`SELECT id FROM "Shift" WHERE "closedAt" IS NULL FOR SHARE`)[0]
 }
 
-type Allow = { discount: boolean; free: boolean }
+type Allow = { discount: boolean; free: boolean; /** Who allowed the free items, when that is not the cashier. */ freeBy?: string }
 
 /** Create or update an order. Bill, KOT, payments, stock and print jobs are saved together or not at all. */
 export async function saveOrder(db: DB, input: unknown, who: Actor, allow: Allow = { discount: true, free: true }, now = Date.now()) {
-  const o = saveSchema.parse(input)
-  const { version: _v, ...content } = o
+  const sent = saveSchema.parse(input)
+  const { version: _v, ...content } = sent
+  // Nothing on a complimentary bill has a price, so nothing else can be taken off or paid.
+  const o: SaveOrder = sent.comp ? { ...sent, lines: sent.lines.map((l) => ({ ...l, free: true })), discount: { kind: 'none', value: 0, offerId: null }, points: 0 } : sent
   const hash = createHash('sha256').update(JSON.stringify(content)).digest('hex')
   const run = () => inTx(db, (tx) => saveInTx(tx, o, hash, who, allow, now))
   let result
@@ -162,6 +166,12 @@ async function saveInTx(tx: Tx, o: SaveOrder, hash: string, who: Actor, allow: A
   if (d.problem) throw new AppError(409, 'DISCOUNT', `${d.problem}.`)
   if (!allow.discount && needsDiscountApproval(o.discount.kind, d.bill, subtotal, s.pos.cashierMaxDiscountBps))
     throw new AppError(403, 'APPROVAL_NEEDED', `Discounts above ${s.pos.cashierMaxDiscountBps / 100}% need a manager's PIN.`)
+  if (o.comp) {
+    if (o.mode !== 'bill') throw new AppError(400, 'INVALID', 'A complimentary order is confirmed right away.')
+    if (o.payments.length) throw new AppError(400, 'PAYMENTS', 'Nothing is paid for a complimentary bill.')
+    if (!s.comp.reasons.includes(o.comp.reason)) throw new AppError(409, 'REASON', 'This reason is not in the list any more. Choose another.')
+    if (!allow.free) throw new AppError(403, 'APPROVAL_NEEDED', "A complimentary bill needs a manager's PIN.")
+  }
   const wasFree = (i?: Item) => (i && (i.config as CartLine).free ? i.qty : 0)
   if (!allow.free && lines.some((l) => l.r.line.free && l.r.line.qty > wasFree(l.old)))
     throw new AppError(403, 'APPROVAL_NEEDED', "Complimentary items need a manager's PIN.")
@@ -188,6 +198,8 @@ async function saveInTx(tx: Tx, o: SaveOrder, hash: string, who: Actor, allow: A
     subtotal, discountKind: o.discount.kind, discountValue: o.discount.value, offerId: o.discount.offerId, couponCode: coupon, discountLabel: d.label,
     billDiscount: d.bill, points: d.points, pointsDiscount: d.pointsDiscount, discount: t.discount,
     taxable: t.taxable, cgst: t.cgst, sgst: t.sgst, roundOff: t.roundOff, total: t.total, gstInclusive: s.tax.inclusive, taxGroups: t.groups,
+    // Kept from when it was allowed, also while the order is on hold.
+    ...(allow.free && lines.some((l) => l.r.line.free) && { freeBy: allow.freeBy ?? who.name, freeByPin: allow.freeBy !== undefined }),
   }
   const order = old
     ? await tx.order.update({ where: { id: old.id }, data: { ...fields, version: { increment: 1 } } })
@@ -270,9 +282,11 @@ type Confirm = { lines: Resolved[]; s: Settings; o: SaveOrder; shiftId: number; 
 async function confirm(tx: Tx, order: Prisma.OrderModel, c: Confirm) {
   const { s, o, now, date } = c
   const fy = financialYear(localDate(now), s.numbering.yearStartMonth)
-  const invoiceNo = `${s.numbering.invoicePrefix}/${fy}/${String(await nextNumber(tx, `invoice:${fy}`)).padStart(6, '0')}`
+  // Numbers of their own, so the tax invoices stay without gaps.
+  const [prefix, counter] = o.comp ? ['COMP', `comp:${fy}`] : [s.numbering.invoicePrefix, `invoice:${fy}`]
+  const invoiceNo = `${prefix}/${fy}/${String(await nextNumber(tx, counter)).padStart(6, '0')}`
   await tx.payment.createMany({ data: o.payments.map((p) => ({ ...p, orderId: order.id, shiftId: c.shiftId, at: new Date(now) })) })
-  await keepCosts(tx, order.id)
+  const given = await keepCosts(tx, order.id)
   let pointsEarned = 0
   if (order.customerId && s.loyalty.enabled) {
     pointsEarned = Math.floor((order.total / 10000) * s.loyalty.earnPer100)
@@ -281,28 +295,33 @@ async function confirm(tx: Tx, order: Prisma.OrderModel, c: Confirm) {
   }
   await tx.order.update({
     where: { id: order.id },
-    data: { status: 'confirmed', invoiceNo, invoiceDate: date, confirmedAt: new Date(now), shop: s.shop, shiftId: c.shiftId, pointsEarned, userId: c.who.id!, userName: c.who.name, quote: await chooseQuote(tx, s.quotes, o.quoteId), feedbackToken: newFeedbackToken(), due: o.payments.filter((p) => p.method === ON_ACCOUNT).reduce((a, p) => a + p.amount, 0) },
+    data: { status: 'confirmed', compReason: o.comp?.reason, compNote: o.comp?.note, invoiceNo, invoiceDate: date, confirmedAt: new Date(now), shop: s.shop, shiftId: c.shiftId, pointsEarned, userId: c.who.id!, userName: c.who.name, quote: await chooseQuote(tx, s.quotes, o.quoteId), feedbackToken: newFeedbackToken(), due: o.payments.filter((p) => p.method === ON_ACCOUNT).reduce((a, p) => a + p.amount, 0) },
   })
   await postSale(tx, { ...order, invoiceNo }, o.payments, date, c.who.name, now)
+  if (s.comp.ledger === 'expense') await postGiven(tx, { id: order.id, invoiceNo }, given, o.comp?.reason ?? 'single items', date, c.who.name, now)
   if (order.billDiscount && (o.discount.kind === 'percent' || o.discount.kind === 'flat'))
     await audit(tx, c.who, 'bill.discount', `Order ${order.orderNo}: ${order.discountLabel} of ${rupees(order.billDiscount)}`, { orderId: order.id })
   const free = c.lines.filter((l) => l.freeValue)
   if (free.length)
-    await audit(tx, c.who, 'bill.free', `Order ${order.orderNo}: complimentary ${free.map((l) => `${l.line.qty} x ${l.name}`).join(', ')}, worth ${rupees(free.reduce((a, l) => a + l.freeValue * l.line.qty, 0))}`, { orderId: order.id })
+    await audit(tx, c.who, 'bill.free', `Order ${order.orderNo}: ${o.comp ? `complimentary bill (${[o.comp.reason, o.comp.note].filter(Boolean).join(': ')}), ` : 'complimentary '}${free.map((l) => `${l.line.qty} x ${l.name}`).join(', ')}, worth ${rupees(free.reduce((a, l) => a + l.freeValue * l.line.qty, 0))}, approved by ${order.freeBy || c.who.name}`, { orderId: order.id })
   const printer = s.receipt.autoPrint ? await receiptPrinter(tx) : null
   if (printer) await enqueue(tx, { kind: 'receipt', printerId: printer.id, orderId: order.id, dedupeKey: `receipt:${order.id}` })
 }
 
 /**
- * What each line cost, as it is now. Kept with the bill, so later prices, recipes and
+ * What each line cost, as it is now. Returns the part of it that is given away. Kept with the bill, so later prices, recipes and
  * purchases never change what an old bill earned.
  */
 async function keepCosts(tx: Tx, orderId: number) {
   const { cost, items } = await tx.order.findUniqueOrThrow({ where: { id: orderId }, include: itemInclude })
   const shares = await costShares(tx, items.map(toSold), cost)
   const extra = await packagingOf(tx, items.map((i) => ({ productId: i.productId, sizeId: (i.config as CartLine).sizeId })))
-  for (const [n, i] of items.entries())
+  const given = { ingredients: 0, packaging: 0 }
+  for (const [n, i] of items.entries()) {
     await tx.orderItem.update({ where: { id: i.id }, data: { cost: shares[n], packCost: extra[n].packaging * i.qty, otherCost: extra[n].other * i.qty } })
+    if (i.freeValue) (given.ingredients += shares[n]), (given.packaging += (extra[n].packaging + extra[n].other) * i.qty)
+  }
+  return given
 }
 
 /** Usage limits and codes. A paid bill holds the offer until it is saved, so the last use cannot be given twice. */
@@ -367,6 +386,7 @@ async function cancelIn(tx: Tx, c: z.infer<typeof cancelSchema>, who: Actor, app
     }
     await undoCollections(tx, order.id, { date: info.businessDate, user: who.name, now })
     await reverse(tx, { source: `sale:${order.id}` }, { date: info.businessDate, memo: `Bill ${order.invoiceNo} cancelled: ${c.reason}`, user: who.name })
+    await reverse(tx, { source: `given:${order.id}` }, { date: info.businessDate, memo: `Complimentary on ${order.invoiceNo} cancelled: ${c.reason}`, user: who.name })
   }
   if (order.status === 'open') {
     const note = `Order ${order.orderNo} cancelled`
@@ -440,6 +460,7 @@ export async function refundOrder(db: DB, input: unknown, who: Actor, approvedBy
     const order = await tx.order.findUnique({ where: { id: r.orderId }, include: { ...itemInclude, refunds: true } })
     if (!order) throw new AppError(404, 'NOT_FOUND', 'Bill not found.')
     if (order.status !== 'confirmed') throw new AppError(409, 'NOT_BILLED', 'Only finished bills can be refunded.')
+    if (order.compReason) throw new AppError(409, 'NOTHING_PAID', 'Nothing was paid for this complimentary bill, so there is nothing to refund.')
     const shift = await holdShift(tx)
     if (!shift) throw new AppError(409, 'NO_SHIFT', 'Open the cash register before refunding.')
 
@@ -514,6 +535,8 @@ export async function attachCustomer(db: DB, input: unknown, who: Actor) {
     await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${x.orderId} FOR UPDATE`
     const order = await tx.order.findUnique({ where: { id: x.orderId }, include: { payments: true } })
     if (!order || order.status !== 'confirmed') throw new AppError(409, 'NOT_BILLED', 'Only finished bills can be linked to a customer here.')
+    // Who it was given to is part of what was approved.
+    if (order.compReason) throw new AppError(409, 'FIXED', 'A complimentary bill cannot be changed after it was made.')
     const customer = await tx.customer.findUnique({ where: { id: x.customerId } })
     if (!customer?.active) throw new AppError(404, 'NOT_FOUND', 'Customer not found.')
     if (order.customerId === customer.id) return
@@ -624,6 +647,7 @@ export async function mergeOrders(db: DB, input: unknown, who: Actor, now = Date
       data: {
         ...NO_DISCOUNT, ...t.fields, version: { increment: 1 }, cost: { increment: other.cost },
         status: both.some((o) => o.status === 'open') ? 'open' : 'held',
+        ...(!order.freeBy && { freeBy: other.freeBy, freeByPin: other.freeByPin }),
         note: [order.note, other.note].filter(Boolean).join('; ').slice(0, 200),
         ...(!order.customerId && other.customerId && { customerId: other.customerId, customerName: other.customerName, mobile: other.mobile, address: order.address || other.address }),
       },
@@ -656,7 +680,7 @@ export async function getOrder(db: Tx, orderId: number): Promise<OrderDTO> {
   return {
     ...pick(o, ['id', 'clientRef', 'version', 'orderNo', 'businessDate', 'type', 'status', 'tableName', 'customerName', 'mobile', 'address', 'note',
       'subtotal', 'discountLabel', 'billDiscount', 'points', 'pointsDiscount', 'discount', 'taxable', 'cgst', 'sgst', 'roundOff', 'total', 'gstInclusive',
-      'invoiceNo', 'pointsEarned', 'refunded', 'due', 'userName', 'cancelReason', 'cancelledBy', 'couponCode', 'mergedIntoId', 'quote']),
+      'invoiceNo', 'pointsEarned', 'refunded', 'due', 'compReason', 'compNote', 'freeBy', 'userName', 'cancelReason', 'cancelledBy', 'couponCode', 'mergedIntoId', 'quote']),
     discountChoice: { kind: o.discountKind as 'none', value: o.discountValue, offerId: o.offerId, ...(o.couponCode && { code: o.couponCode }) },
     taxGroups: o.taxGroups as TaxGroup[],
     shop: o.shop as OrderDTO['shop'],
@@ -665,6 +689,7 @@ export async function getOrder(db: Tx, orderId: number): Promise<OrderDTO> {
     createdWhen: formatWhen(o.createdAt),
     confirmedWhen: when(o.confirmedAt),
     cancelledWhen: when(o.cancelledAt), deletedWhen: when(o.deletedAt), deletedBy: o.deletedBy,
+    worth: o.items.reduce((a, i) => a + i.freeValue * i.qty, 0),
     shiftOpen: !!o.shift && !o.shift.closedAt,
     items: o.items.map((i) => ({
       ...pick(i, ['id', 'productId', 'name', 'size', 'note', 'qty', 'sentQty', 'unitPrice', 'freeValue', 'lineTotal', 'gstBps', 'hsn', 'netTotal', 'refundedQty']),
@@ -691,7 +716,7 @@ export const listSchema = z.object({
   /** Whether the order is closed. */
   status: z.enum(['draft', 'closed', 'cancelled', 'deleted']).optional(),
   /** Whether its bill is paid. */
-  pay: z.enum(['paid', 'partial', 'unpaid', 'refunded']).optional(),
+  pay: z.enum(['paid', 'partial', 'unpaid', 'refunded', 'free']).optional(),
   type: z.enum(['dine_in', 'takeaway', 'pickup', 'delivery']).optional(),
   customerId: id.optional(),
   before: id.optional(),
@@ -712,14 +737,15 @@ export async function listOrders(db: DB, input: unknown, limit = 50) {
       ...(f.pay && { AND: await paidAs(db, f.pay) }),
       type: f.type, customerId: f.customerId, id: f.before ? { lt: f.before } : undefined,
     },
-    include: { payments: true, duePaid: { where: { payment: { voidedAt: null } }, include: { payment: { select: { method: true } } } }, items: { select: { qty: true, name: true } } },
+    include: { payments: true, duePaid: { where: { payment: { voidedAt: null } }, include: { payment: { select: { method: true } } } }, items: { select: { qty: true, name: true, freeValue: true } } },
     orderBy: { id: 'desc' },
     take: limit + 1,
   })
   return {
     more: rows.length > limit,
     orders: rows.slice(0, limit).map((o) => ({
-      ...pick(o, ['id', 'orderNo', 'invoiceNo', 'type', 'status', 'tableName', 'customerName', 'mobile', 'total', 'refunded', 'due', 'userName', 'mergedIntoId']),
+      ...pick(o, ['id', 'orderNo', 'invoiceNo', 'type', 'status', 'tableName', 'customerName', 'mobile', 'total', 'refunded', 'due', 'compReason', 'userName', 'mergedIntoId']),
+      worth: o.items.reduce((a, i) => a + i.freeValue * i.qty, 0),
       deleted: !!o.deletedAt,
       when: formatWhen(o.confirmedAt ?? o.createdAt),
       minutes: Math.floor((Date.now() - o.createdAt.getTime()) / 60000),
@@ -732,10 +758,11 @@ export async function listOrders(db: DB, input: unknown, limit = 50) {
 export type OrderRow = Awaited<ReturnType<typeof listOrders>>['orders'][number]
 
 /** Bills by payment status, the same as payStatus says. Few are open at a time. */
-async function paidAs(db: Tx, pay: 'paid' | 'partial' | 'unpaid' | 'refunded'): Promise<Prisma.OrderWhereInput> {
+async function paidAs(db: Tx, pay: PayStatus): Promise<Prisma.OrderWhereInput> {
   const back = { refunded: { gt: 0, equals: db.order.fields.total } }
   if (pay === 'refunded') return { status: 'confirmed', ...back }
-  if (pay === 'paid') return { status: 'confirmed', due: 0, NOT: back }
+  if (pay === 'paid') return { status: 'confirmed', due: 0, compReason: null, NOT: back }
+  if (pay === 'free') return { status: 'confirmed', compReason: { not: null } }
   const open = await db.order.findMany({ where: { status: 'confirmed', due: { gt: 0 } }, select: { id: true, status: true, total: true, refunded: true, due: true } })
   return { id: { in: open.filter((o) => payStatus(o) === pay).map((o) => o.id) } }
 }

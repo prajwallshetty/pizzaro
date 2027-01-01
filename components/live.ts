@@ -3,7 +3,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react'
 
 /** Which tables matter to which actions, by the first part of the action's name. */
 const WATCH: Record<string, string[]> = {
-  notifications: ['Notification', 'NotificationState', 'PrintJob'], pending: ['Order', 'PartyPayment'], feedback: ['Feedback', 'FeedbackFollowUp'], profit: ['Order', 'IngredientPrice'], costs: ['ProductCost', 'IngredientPrice', 'RecipeLine', 'Product'],
+  notifications: ['Notification', 'NotificationState', 'PrintJob'], pending: ['Order', 'PartyPayment'], feedback: ['Feedback', 'FeedbackFollowUp'], complimentary: ['Order'], profit: ['Order', 'IngredientPrice'], costs: ['ProductCost', 'IngredientPrice', 'RecipeLine', 'Product'],
   print: ['PrintJob', 'Printer'], orders: ['Order', 'Kot', 'PrintJob'], devices: ['PrintJob', 'Printer', 'PrintDevice'], register: ['Shift', 'CashMove', 'Expense', 'Order', 'PartyPayment'],
   expenses: ['Expense'], recurring: ['Expense', 'RecurringExpense'], customers: ['Customer', 'Order', 'JournalEntry', 'Share'], quotes: ['Quote', 'Setting'], accounts: ['JournalEntry', 'Account'], payments: ['PartyPayment'],
   attendance: ['Attendance', 'Employee', 'Holiday'], employees: ['Employee', 'WorkShift', 'Holiday'], payroll: ['Payslip', 'PartyPayment', 'Attendance', 'Employee'], dashboard: ['Feedback', 'Order', 'Shift', 'CashMove', 'Expense', 'Stock'], menu: ['Category', 'Product', 'Modifier', 'Offer'], inventory: ['Stock'],

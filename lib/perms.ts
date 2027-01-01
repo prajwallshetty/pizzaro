@@ -8,7 +8,7 @@ export const PERMS = {
   'bill.cancel': ['Cancel bills', ['manager']],
   'bill.delete': ['Delete bills, with their own PIN', ['manager']],
   'bill.refund': ['Refund bills', ['manager']],
-  'bill.free': ['Give items away (complimentary)', ['manager']],
+  'bill.free': ['Give items and whole bills away (complimentary)', ['manager']],
   'discount.any': ['Discounts above the cashier limit', ['manager']],
   customers: ['See and add customers', ['manager', 'cashier']],
   'customers.edit': ['Give customers a standing discount', ['manager']],
@@ -49,7 +49,7 @@ export const can = (who: { perms: Perm[] }, perm: Perm) => who.perms.includes(pe
 /** Screens and what each needs, in the order used to pick someone's first page. */
 const PAGES: [string, Perm][] = [
   ['/', 'dashboard'], ['/pos', 'pos'], ['/inventory', 'inventory'], ['/register', 'register'], ['/expenses', 'expenses'],
-  ['/payments', 'customers.due'], ['/customers', 'customers'], ['/menu', 'menu.sellout'], ['/quotes', 'quotes'], ['/accounts', 'accounts'], ['/attendance', 'attendance'], ['/reports', 'reports'], ['/feedback', 'reports'], ['/profit', 'reports'], ['/staff', 'audit'], ['/settings', 'settings'],
+  ['/payments', 'customers.due'], ['/customers', 'customers'], ['/menu', 'menu.sellout'], ['/quotes', 'quotes'], ['/accounts', 'accounts'], ['/attendance', 'attendance'], ['/reports', 'reports'], ['/feedback', 'reports'], ['/profit', 'reports'], ['/complimentary', 'reports'], ['/staff', 'audit'], ['/settings', 'settings'],
 ]
 const FIRST: Partial<Record<Role, string>> = { cashier: '/pos', kitchen: '/menu', inventory: '/inventory' }
 export const hasPage = (perms: string[]) => PAGES.some(([, p]) => perms.includes(p))

@@ -38,7 +38,7 @@ export default async function PrintPage({
           {!isKot && s.shop.address && <p>{s.shop.address}</p>}
           {!isKot && s.shop.phone && <p>Ph: {s.shop.phone}</p>}
           {!isKot && s.tax.enabled && s.shop.gstin && <p>GSTIN: {s.shop.gstin}</p>}
-          <p className="mt-1 font-bold">{isKot ? `KITCHEN ORDER TICKET${kot ? ` ${kot.number}` : ''}` : o.invoiceNo ? `BILL ${o.invoiceNo}` : 'ESTIMATE'}</p>
+          <p className="mt-1 font-bold">{isKot ? `KITCHEN ORDER TICKET${kot ? ` ${kot.number}` : ''}` : o.compReason ? `COMPLIMENTARY ${o.invoiceNo}` : o.invoiceNo ? `BILL ${o.invoiceNo}` : 'ESTIMATE'}</p>
         </div>
 
         <div className="border-y border-dashed border-black py-1.5">
@@ -52,7 +52,7 @@ export default async function PrintPage({
             <li key={i.id}>
               <div className="flex justify-between gap-2">
                 <span className="font-bold">{i.qty} x {i.name}{i.size ? ` (${i.size})` : ''}</span>
-                {!isKot && <span>{money(i.lineTotal)}</span>}
+                {!isKot && <span>{money(o.compReason ? i.freeValue * i.qty : i.lineTotal)}</span>}
               </div>
               {(i.mods.length > 0 || i.note) && (
                 <p className="pl-3 text-[11px] opacity-80">
@@ -65,14 +65,14 @@ export default async function PrintPage({
 
         {!isKot && (
           <div className="space-y-0.5">
-            <div className="flex justify-between"><span>Subtotal</span><span>{money(o.subtotal)}</span></div>
+            {o.compReason ? <><div className="flex justify-between"><span>Original menu value</span><span>{money(o.worth)}</span></div><div className="flex justify-between"><span>Complimentary discount</span><span>-{money(o.worth)}</span></div></> : <div className="flex justify-between"><span>Subtotal</span><span>{money(o.subtotal)}</span></div>}
             {o.billDiscount > 0 && <div className="flex justify-between"><span>{o.discountLabel || 'Discount'}</span><span>-{money(o.billDiscount)}</span></div>}
             {o.pointsDiscount > 0 && <div className="flex justify-between"><span>Loyalty points</span><span>-{money(o.pointsDiscount)}</span></div>}
             {o.cgst > 0 && <div className="flex justify-between"><span>CGST</span><span>{money(o.cgst)}</span></div>}
             {o.sgst > 0 && <div className="flex justify-between"><span>SGST</span><span>{money(o.sgst)}</span></div>}
             {o.roundOff !== 0 && <div className="flex justify-between"><span>Round off</span><span>{money(o.roundOff)}</span></div>}
             <div className="flex justify-between border-t border-dashed border-black pt-1 text-base font-bold">
-              <span>TOTAL</span>
+              <span>{o.compReason ? 'AMOUNT PAYABLE' : 'TOTAL'}</span>
               <span>{rupees(o.total)}</span>
             </div>
             {received(o).length > 0 && (
@@ -86,7 +86,7 @@ export default async function PrintPage({
               </div>
             )}
             {o.due > 0 && <div className="flex justify-between font-bold"><span>TO BE PAID</span><span>{rupees(o.due)}</span></div>}
-            {pay && <p className="pt-1 text-center text-sm font-bold">{{ paid: 'PAID', partial: 'PARTIALLY PAID', unpaid: 'PAYMENT PENDING', refunded: 'REFUNDED' }[pay]}</p>}
+            {pay && <p className="pt-1 text-center text-sm font-bold">{{ paid: 'PAID', partial: 'PARTIALLY PAID', unpaid: 'PAYMENT PENDING', refunded: 'REFUNDED', free: 'COMPLIMENTARY - NOT FOR PAYMENT' }[pay]}</p>}
           </div>
         )}
 

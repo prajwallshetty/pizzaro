@@ -5,7 +5,7 @@ import { call } from '@/lib/client'
 import { EDITABLE_ROLES, PERMS, PERM_IDS, permsOf } from '@/lib/perms'
 import { cancelDoc, docText, kotDoc, receiptDoc, refundDoc, type Doc } from '@/lib/print/layout'
 import { qrPath } from '@/lib/print/qr'
-import { sampleCancelled, sampleKot, sampleOrder, sampleRefund } from '@/lib/print/sample'
+import { sampleCancelled, sampleFree, sampleKot, sampleOrder, sampleRefund } from '@/lib/print/sample'
 import type { Settings } from '@/lib/settings'
 import { fillMessage, MESSAGE_FIELDS, plainAmount } from '@/lib/whatsapp'
 import { LATER, ORDER_TYPES, ROLE_LABEL, TYPE_LABEL, type OrderType, type Role } from '@/lib/types'
@@ -91,6 +91,11 @@ function Screen({ first, version, role }: { first: Settings; version: string; ro
           <Lines label="Tables" hint="One per line. Leave empty to type any table." value={s.pos.tables} onChange={(v) => set('pos', { tables: list(v) })} />
           <Lines label="Reasons for cancelling" hint="One per line" value={s.pos.cancelReasons} onChange={(v) => set('pos', { cancelReasons: list(v) })} />
           <Lines label="Expense categories" hint="One per line" value={s.pos.expenseCategories} onChange={(v) => set('pos', { expenseCategories: list(v) })} />
+          <Lines label="Reasons for complimentary bills" hint="One per line. Bills made before keep the reason they had." value={s.comp.reasons} onChange={(v) => set('comp', { reasons: list(v) })} />
+          <div className="space-y-4">
+            <Field label="Cost of complimentary food in the accounts" hint="Either way it never counts as sales. Reports show it apart."><Select value={s.comp.ledger} onChange={(e) => set('comp', { ledger: e.target.value as 'expense' })}><option value="expense">As complimentary and promotional expense</option><option value="cogs">Together with ingredients used</option></Select></Field>
+            <p className="text-sm text-muted-foreground">Who may give food away without a manager&apos;s PIN is set under Permissions.</p>
+          </div>
         </Card>
       )}
       {tab === 'payments' && <Payments s={s} onChange={(payments) => setS({ ...s, payments })} />}
@@ -150,13 +155,13 @@ function Logo({ value, base, onChange }: { value: string; base: Settings; onChan
   )
 }
 
-const PREVIEW = { receipt: 'Customer bill', kot: 'Kitchen KOT', cancel: 'Cancellation slip', refund: 'Refund receipt' }
+const PREVIEW = { receipt: 'Customer bill', free: 'Complimentary bill', kot: 'Kitchen KOT', cancel: 'Cancellation slip', refund: 'Refund receipt' }
 function Tickets({ s, set, list }: { s: Settings; set: Set; list: (v: string) => string[] }) {
   const [show, setShow] = useState<keyof typeof PREVIEW>('receipt')
   const [columns, setColumns] = useState<'42' | '32'>('42')
   const width = Number(columns)
   const address = useAddress(s)
-  const doc = { receipt: () => receiptDoc(sampleOrder(s), s, width, { feedback: s.feedback.enabled && address ? sampleCode(address) : '' }), kot: () => kotDoc(sampleKot(s), width), cancel: () => cancelDoc(sampleCancelled(s), s, width), refund: () => refundDoc(sampleOrder(s), sampleRefund(s), s, width) }[show]()
+  const doc = { receipt: () => receiptDoc(sampleOrder(s), s, width, { feedback: s.feedback.enabled && address ? sampleCode(address) : '' }), free: () => receiptDoc(sampleFree(s), s, width), kot: () => kotDoc(sampleKot(s), width), cancel: () => cancelDoc(sampleCancelled(s), s, width), refund: () => refundDoc(sampleOrder(s), sampleRefund(s), s, width) }[show]()
   return (
     <>
       <Segmented label="Ticket" className="mb-3 w-fit max-w-full" value={show} onChange={setShow} options={(Object.keys(PREVIEW) as (typeof show)[]).map((value) => ({ value, label: PREVIEW[value] }))} />
@@ -171,6 +176,7 @@ function Tickets({ s, set, list }: { s: Settings; set: Set; list: (v: string) =>
               <Field label="Message at the bottom"><Textarea maxLength={200} value={s.receipt.footer} onChange={(e) => set('receipt', { footer: e.target.value })} /></Field>
             </>
           )}
+          {show === 'free' && <p className="text-sm text-muted-foreground">Printed for bills that are given away. Its logo, lines and message are those of the customer bill.</p>}
           {show === 'kot' && (
             <>
               <Field label="Title" hint="Empty: KITCHEN ORDER"><Input maxLength={30} value={s.kot.title} onChange={(e) => set('kot', { title: e.target.value })} /></Field>

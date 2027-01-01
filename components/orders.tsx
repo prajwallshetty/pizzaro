@@ -21,8 +21,8 @@ import { Dialog } from './ui/dialog'
 import { useMethods, useUser } from './user'
 import { Field, Input, Segmented, Select, Toggle } from './ui/form'
 
-const PAY_TONE: Record<PayStatus, Tone> = { paid: 'good', partial: 'warn', unpaid: 'bad', refunded: 'warn' }
-type Paying = Pick<OrderRow, 'status' | 'refunded' | 'total' | 'due'>
+const PAY_TONE: Record<PayStatus, Tone> = { paid: 'good', partial: 'warn', unpaid: 'bad', refunded: 'warn', free: 'lavender' }
+type Paying = Pick<OrderRow, 'status' | 'refunded' | 'total' | 'due'> & { compReason?: string | null }
 /** Whether the money is in. */
 export function PayBadge({ o }: { o: Paying }) {
   const p = payStatus(o)
@@ -67,7 +67,7 @@ export function Orders({ today, reasons, cloud }: { today: string; reasons: stri
             <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Order, bill number, mobile, name or table" aria-label="Search orders" className="rounded-full pl-11" />
           </div>
           <Segmented label="Status" value={status} onChange={setStatus} options={[{ value: '', label: 'All' }, { value: 'closed', label: 'Closed' }, { value: 'cancelled', label: 'Cancelled' }, { value: 'draft', label: 'On hold' }, ...(can(user, 'bill.delete') ? [{ value: 'deleted' as const, label: 'Deleted' }] : [])]} />
-          <Select aria-label="Payment status" value={pay} onChange={(e) => setPay(e.target.value as PayStatus)} className="w-40"><option value="">Any payment</option>{(['paid', 'partial', 'unpaid', 'refunded'] as const).map((x) => <option key={x} value={x}>{PAY_LABEL[x]}</option>)}</Select>
+          <Select aria-label="Payment status" value={pay} onChange={(e) => setPay(e.target.value as PayStatus)} className="w-40"><option value="">Any payment</option>{(['paid', 'partial', 'unpaid', 'refunded', 'free'] as const).map((x) => <option key={x} value={x}>{PAY_LABEL[x]}</option>)}</Select>
           <Select aria-label="Order type" value={type} onChange={(e) => setType(e.target.value as OrderType)} className="w-36"><option value="">All types</option>{ORDER_TYPES.map((t) => <option key={t} value={t}>{TYPE_LABEL[t]}</option>)}</Select>
           <Input type="date" aria-label="From date" className="w-40" value={from} onChange={(e) => setFrom(e.target.value)} />
           <Input type="date" aria-label="To date" className="w-40" value={to} onChange={(e) => setTo(e.target.value)} />
@@ -87,7 +87,7 @@ export function Orders({ today, reasons, cloud }: { today: string; reasons: stri
                     <td className={`${td} whitespace-nowrap`}>{o.paidBy.map((m) => label(m)).join(', ')}</td>
                     <td className={td}>{!o.deleted && <PayBadge o={o} />}</td>
                     <td className={td}><StatusBadge o={o} /></td>
-                    <td className={`${td} num text-right font-bold`}>{rupees(o.total)}</td>
+                    <td className={`${td} num text-right font-bold`}>{rupees(o.total)}{o.compReason && <span className="block text-xs font-medium whitespace-nowrap text-muted-foreground">worth {rupees(o.worth)}</span>}</td>
                   </tr>
                 ))}
               </tbody>
@@ -130,20 +130,27 @@ export function OrderDialog({ id, reasons, cloud, onClose }: { id: number; reaso
           <ul className="divide-y border-y">
             {o.items.map((i) => (
               <li key={i.id} className="flex justify-between gap-3 py-2.5 text-sm">
-                <span><b>{i.qty} x {i.name}</b> {i.size}<span className="block text-muted-foreground">{[...(i.config.choices.length ? i.parts.map((p) => p.name) : []), ...i.mods.map((m) => `+ ${m.name}`), i.note].filter(Boolean).join(', ')}</span>{i.freeValue > 0 && <span className="font-semibold text-green-ink">Complimentary, worth {money(i.freeValue)}</span>}{i.refundedQty > 0 && <span className="font-semibold text-warning">{i.refundedQty} refunded</span>}</span>
-                <span className="num font-bold">{money(i.lineTotal)}</span>
+                <span><b>{i.qty} x {i.name}</b> {i.size}<span className="block text-muted-foreground">{[...(i.config.choices.length ? i.parts.map((p) => p.name) : []), ...i.mods.map((m) => `+ ${m.name}`), i.note].filter(Boolean).join(', ')}</span>{i.freeValue > 0 && !o.compReason && <span className="font-semibold text-green-ink">Complimentary, worth {money(i.freeValue)}</span>}{i.refundedQty > 0 && <span className="font-semibold text-warning">{i.refundedQty} refunded</span>}</span>
+                <span className="num font-bold">{money(o.compReason ? i.freeValue * i.qty : i.lineTotal)}</span>
               </li>
             ))}
           </ul>
           <dl className="num space-y-1 text-sm">
-            {([['Subtotal', o.subtotal], [`${o.discountLabel || 'Discount'}${o.couponCode && ` (${o.couponCode})`}`, -o.billDiscount], ['Loyalty points', -o.pointsDiscount], ['CGST', o.cgst], ['SGST', o.sgst], ['Round off', o.roundOff]] as [string, number][]).filter(([l, v]) => v || l === 'Subtotal').map(([l, v]) => <div key={l} className="flex justify-between"><dt className="text-muted-foreground">{l}</dt><dd>{money(v)}</dd></div>)}
-            <div className="flex justify-between text-lg font-extrabold"><dt>Total</dt><dd>{rupees(o.total)}</dd></div>
+            {((o.compReason ? [['Original menu value', o.worth], ['Complimentary discount', -o.worth]] : [['Subtotal', o.subtotal], [`${o.discountLabel || 'Discount'}${o.couponCode && ` (${o.couponCode})`}`, -o.billDiscount], ['Loyalty points', -o.pointsDiscount], ['CGST', o.cgst], ['SGST', o.sgst], ['Round off', o.roundOff]]) as [string, number][]).filter(([l, v]) => v || l === 'Subtotal').map(([l, v]) => <div key={l} className="flex justify-between"><dt className="text-muted-foreground">{l}</dt><dd>{money(v)}</dd></div>)}
+            <div className="flex justify-between text-lg font-extrabold"><dt>{o.compReason ? 'Amount payable' : 'Total'}</dt><dd>{rupees(o.total)}</dd></div>
             {o.payments.filter((p) => p.method !== LATER).map((p, i) => <div key={i} className="flex justify-between"><dt className="text-muted-foreground">{label(p.method)} {p.ref}</dt><dd>{money(p.amount)}</dd></div>)}
             {o.collected.map((c) => (
               <div key={c.id} className="flex items-center justify-between gap-2"><dt className="text-muted-foreground">{label(c.method)}, {c.when}, {c.user}{c.note && `, ${c.note}`}</dt><dd className="flex items-center gap-1">{money(c.amount)}{!cloud && o.status === 'confirmed' && <button aria-label="Print the payment receipt" title="Print the payment receipt" className="grid size-8 place-items-center rounded-full hover:bg-muted" onClick={() => print({ kind: 'payment', orderId: o.id, ref: c.ref })}><Printer className="size-3.5" /></button>}</dd></div>
             ))}
             {o.due > 0 && <div className="flex justify-between text-lg font-extrabold text-danger"><dt>Still to be paid</dt><dd>{rupees(o.due)}</dd></div>}
           </dl>
+          {o.worth > 0 && o.status === 'confirmed' && (
+            <div className="num rounded-xl bg-lavender-soft px-3 py-2 text-sm">
+              <p className="font-bold">{o.compReason ? `Complimentary: ${o.compReason}` : `Items worth ${rupees(o.worth)} given free`}{o.compNote && <span className="font-medium">, {o.compNote}</span>}</p>
+              <p>Created by {o.userName}, {o.freeBy ? `approved by ${o.freeBy}` : 'approval not recorded'}, {o.confirmedWhen}</p>
+              {data.given && <p>Actual cost {rupees(data.given.ingredients + data.given.packaging)}: ingredients {rupees(data.given.ingredients)}, packaging and other {rupees(data.given.packaging)}{data.given.uncosted && '. Some items had no recipe, so it is more than this'}</p>}
+            </div>
+          )}
           {o.note && <p className="rounded-xl bg-muted px-3 py-2 text-sm">Note: {o.note}</p>}
           {o.cancelledWhen && <p className="rounded-xl bg-danger-soft px-3 py-2 text-sm text-danger">Cancelled {o.cancelledWhen} by {o.cancelledBy}: {o.cancelReason}</p>}
           {o.deletedWhen && <p className="rounded-xl bg-danger-soft px-3 py-2 text-sm text-danger">Deleted {o.deletedWhen} by {o.deletedBy}. It is not in the lists any more.</p>}
@@ -173,7 +180,7 @@ export function OrderDialog({ id, reasons, cloud, onClose }: { id: number; reaso
             <a href={`/print/${o.id}?kind=kot`} target="_blank" rel="noreferrer" className={buttonVariants({ variant: 'outline' })}><Printer /> Print KOT (browser)</a>
           </div>
           {o.invoiceNo && <a href={`/api/pdf/invoice/${o.id}`} target="_blank" className={buttonVariants({ variant: 'outline', className: 'w-full' })}><FileText /> A4 invoice (PDF)</a>}
-          {o.status === 'confirmed' && !cloud && <div className="space-y-2"><h3 className="text-sm font-bold">Customer and WhatsApp</h3><BillCustomer key={o.customer?.id ?? 0} order={o} onChange={() => void reload()} /><ShareBill order={o} onShared={() => void reload()} /><Shares orderId={o.id} log={data.log.length} /></div>}
+          {o.status === 'confirmed' && !cloud && <div className="space-y-2"><h3 className="text-sm font-bold">Customer and WhatsApp</h3>{!o.compReason && <BillCustomer key={o.customer?.id ?? 0} order={o} onChange={() => void reload()} />}<ShareBill order={o} onShared={() => void reload()} /><Shares orderId={o.id} log={data.log.length} /></div>}
           <Printing data={data} />
           <div>
             <h3 className="mb-2 text-sm font-bold">History</h3>
