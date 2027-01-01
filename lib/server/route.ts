@@ -38,6 +38,7 @@ export function route(handler: (a: { req: Request; db: DB; params: Record<string
       if (e instanceof AppError) return fail(e.status, e.code, e.message, e.data)
       if (e instanceof ZodError) return fail(400, 'INVALID', e.issues[0]?.message ?? 'Invalid input')
       if (e instanceof SyntaxError) return fail(400, 'INVALID', 'Invalid request')
+      if (e instanceof Error && (e.message === 'aborted' || (e as { code?: string }).code === 'ECONNRESET')) return new Response(null, { status: 499 })
       logError(`${req.method} ${new URL(req.url).pathname}`, e)
       return fail(500, 'SERVER', 'Something went wrong. Nothing was saved. Try again.')
     }

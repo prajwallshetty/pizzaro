@@ -19,14 +19,18 @@ export function useAction<K extends ActionName>(name: K, input: InputOf<K>, ever
   const [data, setData] = useState<OutputOf<K> | null>(() => (seen.get(id) as OutputOf<K>) ?? null)
   const [error, setError] = useState<string | null>(null)
   const latest = useRef(0)
+  const inFlight = useRef(false)
   const reload = useCallback(async () => {
     const mine = ++latest.current
+    inFlight.current = true
     try {
       const d = await call(name, JSON.parse(key))
       if (!FRESH.includes(name)) seen.set(id, d)
       if (mine === latest.current) (setData(d), setError(null))
     } catch (e) {
       if (mine === latest.current) setError((e as Error).message)
+    } finally {
+      if (mine === latest.current) inFlight.current = false
     }
   }, [name, key, id])
   useEffect(() => void (enabled && reload()), [reload, enabled])
@@ -35,7 +39,7 @@ export function useAction<K extends ActionName>(name: K, input: InputOf<K>, ever
   useEffect(() => {
     if (!every) return
     // Changes are announced while connected; asking now and then only catches things that depend on time.
-    const t = setInterval(() => document.visibilityState === 'visible' && void reload(), live ? Math.max(every * 4, 10_000) : every)
+    const t = setInterval(() => document.visibilityState === 'visible' && !inFlight.current && void reload(), live ? Math.max(every * 4, 10_000) : every)
     return () => clearInterval(t)
   }, [reload, every, live])
   return { data, error, reload, setData }
