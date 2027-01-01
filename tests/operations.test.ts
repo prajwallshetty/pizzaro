@@ -6,18 +6,18 @@ import type { SessionUser } from '@/lib/server/auth'
 import { balances } from '@/lib/server/books'
 import { dayReport } from '@/lib/server/day'
 import { getSettings } from '@/lib/server/db'
-import { collect, outstandingAt, pending } from '@/lib/server/dues'
+import { collect, outstandingAt, payHistory, pending } from '@/lib/server/dues'
 import { feedbackList, followUp, giveFeedback } from '@/lib/server/feedback'
 import { acknowledgeJob, claimNext, markFailed, markPrinted, requestPrint, retryJob, RETRY_DELAYS } from '@/lib/server/jobs'
 import { voidPayment } from '@/lib/server/money'
 import { listNotifications, markNotifications, savePrefs, sweepNotifications } from '@/lib/server/notifications'
-import { attachCustomer, cancelOrder, getOrder, refundOrder, saveOrder, setStage } from '@/lib/server/orders'
+import { attachCustomer, cancelOrder, getOrder, listOrders, refundOrder, saveOrder } from '@/lib/server/orders'
 import { invoicePdf } from '@/lib/server/pdf'
 import { closeShift, shiftSummary } from '@/lib/server/register'
 import { renderJob } from '@/lib/server/render'
 import { dashboard, runReport } from '@/lib/server/reports'
 import { profitability } from '@/lib/server/costing'
-import { orderStage, payStatus } from '@/lib/types'
+import { orderState, payStatus } from '@/lib/types'
 import { draft, newShop, NOON, ref, sell, type Shop } from './helpers'
 
 const TODAY = '2026-12-30'
@@ -177,17 +177,46 @@ describe('pay later', () => {
     expect(payStatus(now)).toBeNull()
     expect(await printed(o.id, 'cancel')).toMatch(/Pay back, Cash\s+100\.00/)
   })
-  it('keeps the money and the food apart', async () => {
-    const o = await later()
-    expect([orderStage(o), payStatus(o)]).toEqual(['new', 'unpaid'])
-    for (const s of ['preparing', 'ready', 'served', 'completed'] as const) {
-      await setStage(shop.db, o.id, s)
-      const now = await getOrder(shop.db, o.id)
-      expect([orderStage(now), payStatus(now)]).toEqual([s, 'unpaid'])
+  it('closes the order at once, whatever is paid, and collecting never opens it again', async () => {
+    const day = '2027-03-10'
+    const at = Date.parse(`${day}T12:00:00+05:30`)
+    const { expectedTotal: total } = await draft(shop, [shop.line('Cola')])
+    const bill = (now: number) => sell(shop, [shop.line('Cola')], { payments: [...(now ? [{ method: 'cash', amount: now, ref: '' }] : []), ...(now < total ? [{ method: 'credit', amount: total - now, ref: '' }] : [])] }, at)
+    const [paid, partial, unpaid] = [await bill(total), await bill(20_00), await bill(0)]
+    const state = async (id: number) => { const o = await getOrder(shop.db, id); return [orderState(o), payStatus(o), o.due] }
+    expect(await state(paid.id)).toEqual(['closed', 'paid', 0])
+    expect(await state(partial.id)).toEqual(['closed', 'partial', total - 20_00])
+    expect(await state(unpaid.id)).toEqual(['closed', 'unpaid', total])
+    for (const o of [paid, partial, unpaid]) expect((await shop.db.printJob.findMany({ where: { orderId: o.id } })).map((j) => j.kind).sort()).toEqual(['kot', 'receipt'])
+    expect(await shop.db.order.count({ where: { status: 'open' } })).toBe(0)
+
+    const list = async (x: object) => (await listOrders(shop.db, { from: day, to: day, ...x })).orders.map((o) => o.id)
+    expect(await list({ status: 'closed' })).toEqual([unpaid.id, partial.id, paid.id])
+    expect([await list({ pay: 'paid' }), await list({ pay: 'partial' }), await list({ pay: 'unpaid' }), await list({ status: 'draft' })]).toEqual([[paid.id], [partial.id], [unpaid.id], []])
+    const before = await dashboard(shop.db, day)
+    expect(before.bills).toEqual({ closed: 3, paid: 1, partial: 1, unpaid: 1, refunded: 0 })
+    expect(before.collected).toEqual({ total: total + 20_00, later: 0 })
+
+    // Sales are posted once with the bill; the open part is owed, not cash or UPI.
+    const posted = (id: number) => shop.db.journalEntry.count({ where: { source: `sale:${id}` } })
+    const entries = () => shop.db.journalEntry.count()
+    expect([await posted(paid.id), await posted(partial.id), await posted(unpaid.id)]).toEqual([1, 1, 1])
+    const [owed, upi, orders, was] = [await bal('receivable'), await bal('pay:upi'), await shop.db.order.count(), await entries()]
+    for (const kind of ['receipt', 'kot'] as const) {
+      await shop.db.printJob.updateMany({ where: { orderId: unpaid.id }, data: { status: 'printed' } })
+      await requestPrint(shop.db, unpaid.id, { kind })
     }
-    await take(o.id, [{ method: 'cash', amount: o.total }])
-    const done = await getOrder(shop.db, o.id)
-    expect([orderStage(done), payStatus(done)]).toEqual(['completed', 'paid'])
+    expect([await shop.db.order.count(), await entries(), await bal('receivable')]).toEqual([orders, was, owed])
+
+    await take(unpaid.id, [{ method: 'upi', amount: 10_00 }], ref(), at)
+    expect(await state(unpaid.id)).toEqual(['closed', 'partial', total - 10_00])
+    await take(unpaid.id, [{ method: 'upi', amount: total - 10_00 }], ref(), at)
+    expect(await state(unpaid.id)).toEqual(['closed', 'paid', 0])
+    expect([await bal('receivable'), await bal('pay:upi'), await posted(unpaid.id)]).toEqual([owed - total, upi + total, 1])
+    expect(await payHistory(shop.db, unpaid.id)).toMatchObject({ pay: 'paid', due: 0, paid: total, rows: [{ kind: 'Collected', method: 'upi', amount: 10_00 }, { amount: total - 10_00 }] })
+    expect(await payHistory(shop.db, partial.id)).toMatchObject({ pay: 'partial', rows: [{ kind: 'With the bill', method: 'cash', amount: 20_00 }] })
+    expect((await dashboard(shop.db, day))).toMatchObject({ bills: { closed: 3, paid: 2, partial: 1, unpaid: 0 }, collected: { total: 2 * total + 20_00, later: total } })
+    await take(partial.id, [{ method: 'cash', amount: total - 20_00 }], ref(), at)
   })
   it('counts money by method once, when it comes in', async () => {
     const day = '2027-02-10'

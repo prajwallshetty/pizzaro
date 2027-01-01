@@ -18,12 +18,12 @@ type Pay = { method: string; amount: number | null; ref: string }
 /**
  * The customer pays outside this program (QR stand, card machine or cash). The
  * cashier then says how it was paid; that confirmation creates the bill. With Pay
- * later the bill is made just the same, and what is open waits under Pending payments.
+ * later the bill is made just the same, and what is open waits under Pending collections.
  */
-export function PayDialog({ till, busy, onClose, onConfirm }: { till: Till; busy: boolean; onClose: () => void; onConfirm: (p: { method: string; amount: number; ref: string }[], pin?: string, quoteId?: number) => void }) {
+export function PayDialog({ till, later: first, busy, onClose, onConfirm }: { till: Till; /** Start with Pay later chosen. */ later: boolean; busy: boolean; onClose: () => void; onConfirm: (p: { method: string; amount: number; ref: string }[], pin?: string, quoteId?: number) => void }) {
   const total = till.totals.total
   const { methods } = useMethods()
-  const [later, setLater] = useState(false)
+  const [later, setLater] = useState(first)
   /** With Pay later: what is paid now all the same. */
   const [part, setPart] = useState<number | null>(null)
   const [quoteId, setQuoteId] = useState<number>()
@@ -53,7 +53,7 @@ export function PayDialog({ till, busy, onClose, onConfirm }: { till: Till; busy
 
   return (
     <Dialog
-      open onClose={() => !busy && onClose()} title={till.draft.saved ? `Bill order ${till.draft.saved.orderNo}` : 'Take payment'}
+      open onClose={() => !busy && onClose()} title={till.draft.saved ? `Confirm order ${till.draft.saved.orderNo}` : 'Confirm order'}
       onKeyDown={(e) => {
         const typing = e.target instanceof HTMLInputElement
         if (e.key === 'Enter' && (typing || e.target === e.currentTarget || (e.target as HTMLElement).dataset.pay)) (e.preventDefault(), confirm())
@@ -72,7 +72,7 @@ export function PayDialog({ till, busy, onClose, onConfirm }: { till: Till; busy
         )}
         {total > 0 && later && (
           <div className="space-y-4">
-            <p className="rounded-2xl bg-warning-soft px-4 py-3 text-sm text-warning">The invoice and the KOT print now. The invoice says <b>payment pending</b>, and {rupees(total - (part ?? 0))} waits under Pending payments{till.draft.customer ? ` for ${till.draft.customer.name}` : ''}.</p>
+            <p className="rounded-2xl bg-warning-soft px-4 py-3 text-sm text-warning">The invoice and the KOT print now and the order is closed. The invoice says <b>payment pending</b>, and {rupees(total - (part ?? 0))} waits under Pending collections{till.draft.customer ? ` for ${till.draft.customer.name}` : ''}.</p>
             <Field label="Paying a part now? (optional)"><MoneyInput value={part} onChange={setPart} placeholder="0" /></Field>
             {!!part && part < total && <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="How was the part paid?">{methods.map((m) => <button key={m.id} type="button" role="radio" aria-checked={method === m.id} onClick={() => setMethod(m.id)} className="h-11 flex-1 rounded-full border px-4 text-sm font-bold whitespace-nowrap aria-checked:border-primary aria-checked:bg-primary aria-checked:text-white">{m.label}</button>)}</div>}
             {!!part && part >= total && <p role="alert" className="text-sm font-semibold text-danger">That is the whole bill. Choose Pay now instead.</p>}

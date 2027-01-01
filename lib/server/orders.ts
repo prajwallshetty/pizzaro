@@ -5,7 +5,7 @@ import { AppError } from '../errors'
 import { calcBill, taxInside, type TaxGroup, rupees } from '../pricing'
 import type { Settings } from '../settings'
 import { businessDate, financialYear, formatWhen, localDate } from '../time'
-import { ORDER_STEPS, payLabel, type CartLine, type KotLine, type Menu, type Mod, type OrderDTO, type Part } from '../types'
+import { payLabel, payStatus, type CartLine, type KotLine, type Menu, type Mod, type OrderDTO, type Part } from '../types'
 import { ON_ACCOUNT, post, postRefund, postSale, reverse } from './books'
 import { audit, getSettings, inTx, isUniqueError, nextNumber, type Actor, type DB, type Prisma, type Tx } from './db'
 import { undoCollections } from './money'
@@ -17,10 +17,15 @@ import { packagingOf } from './costing'
 import { consume, costShares, type Sold } from './stock'
 
 /*
- * One order from first tap to paid bill:
+ * One order from first tap to closed bill:
  *
- *   held  --send to kitchen-->  open  --bill-->  confirmed  --(same shift)-->  cancelled
- *     '-----------------bill-------------------------^      --(any time)---->  refunds
+ *   held  --bill-->  confirmed  --(same shift)-->  cancelled
+ *                              --(any time)---->  refunds
+ *
+ * Confirming makes the invoice and the KOT and closes the order, paid or not. What is
+ * still to be paid lives on Order.due (see dues.ts) and never opens the order again.
+ * 'open' is left from before that rule: the kitchen had a KOT and there was no bill yet.
+ * Nothing becomes open any more; what still is can be billed or cancelled.
  *
  * Each item remembers how many the kitchen already knows about (sentQty). Every
  * save compares the cart with that and sends only the difference, so the same
@@ -141,6 +146,9 @@ async function saveInTx(tx: Tx, o: SaveOrder, hash: string, who: Actor, allow: A
     if (o.mode === 'hold' && old.status === 'open')
       throw new AppError(409, 'ALREADY_SENT', 'The kitchen already has this order. Send the changes to the kitchen instead.')
   }
+  // The KOT comes with the bill. Only orders sent before that rule can still be changed without one.
+  if (o.mode === 'kitchen' && old?.status !== 'open')
+    throw new AppError(409, 'BILL_FIRST', 'The KOT now prints when the order is confirmed. Reload this page, then confirm with Pay now or Pay later.')
 
   const s = await getSettings(tx)
   const menu = await getMenu(tx)
@@ -217,7 +225,6 @@ async function saveInTx(tx: Tx, o: SaveOrder, hash: string, who: Actor, allow: A
   if (send && delta.length) {
     const first = !(await tx.kot.count({ where: { orderId: order.id } }))
     await sendKot(tx, order, delta, first ? 'new' : 'change')
-    await tx.order.update({ where: { id: order.id }, data: { kitchenStatus: 'queued' } })
     if (delta.some((l) => l.qty < 0))
       await audit(tx, who, 'kot.reduced', `Order ${order.orderNo}: ${delta.filter((l) => l.qty < 0).map((l) => `${-l.qty} x ${l.name}`).join(', ')} removed after KOT`, { orderId: order.id })
   }
@@ -610,7 +617,6 @@ export async function mergeOrders(db: DB, input: unknown, who: Actor, now = Date
     const items = [...order.items, ...other.items]
     const t = totals(items, s)
     const sent = other.items.filter((i) => i.sentQty)
-    const steps = ORDER_STEPS
     await tx.orderItem.updateMany({ where: { orderId: other.id }, data: { orderId: order.id } })
     for (const [n, i] of items.entries()) if (i.netTotal !== t.nets[n]) await tx.orderItem.update({ where: { id: i.id }, data: { netTotal: t.nets[n] } })
     await tx.order.update({
@@ -618,7 +624,6 @@ export async function mergeOrders(db: DB, input: unknown, who: Actor, now = Date
       data: {
         ...NO_DISCOUNT, ...t.fields, version: { increment: 1 }, cost: { increment: other.cost },
         status: both.some((o) => o.status === 'open') ? 'open' : 'held',
-        kitchenStatus: steps.find((k) => both.some((o) => o.kitchenStatus === k)) ?? 'none',
         note: [order.note, other.note].filter(Boolean).join('; ').slice(0, 200),
         ...(!order.customerId && other.customerId && { customerId: other.customerId, customerName: other.customerName, mobile: other.mobile, address: order.address || other.address }),
       },
@@ -649,7 +654,7 @@ export async function getOrder(db: Tx, orderId: number): Promise<OrderDTO> {
   if (!o) throw new AppError(404, 'NOT_FOUND', 'Bill not found.')
   const when = (d: Date | null) => (d ? formatWhen(d) : null)
   return {
-    ...pick(o, ['id', 'clientRef', 'version', 'orderNo', 'businessDate', 'type', 'status', 'kitchenStatus', 'tableName', 'customerName', 'mobile', 'address', 'note',
+    ...pick(o, ['id', 'clientRef', 'version', 'orderNo', 'businessDate', 'type', 'status', 'tableName', 'customerName', 'mobile', 'address', 'note',
       'subtotal', 'discountLabel', 'billDiscount', 'points', 'pointsDiscount', 'discount', 'taxable', 'cgst', 'sgst', 'roundOff', 'total', 'gstInclusive',
       'invoiceNo', 'pointsEarned', 'refunded', 'due', 'userName', 'cancelReason', 'cancelledBy', 'couponCode', 'mergedIntoId', 'quote']),
     discountChoice: { kind: o.discountKind as 'none', value: o.discountValue, offerId: o.offerId, ...(o.couponCode && { code: o.couponCode }) },
@@ -683,7 +688,10 @@ export const listSchema = z.object({
   q: text(40).optional(),
   from: z.string().regex(/^\d{4}-\d\d-\d\d$/).optional(),
   to: z.string().regex(/^\d{4}-\d\d-\d\d$/).optional(),
-  status: z.enum(['held', 'open', 'confirmed', 'cancelled', 'unpaid', 'due', 'paid', 'refunded', 'deleted']).optional(),
+  /** Whether the order is closed. */
+  status: z.enum(['draft', 'closed', 'cancelled', 'deleted']).optional(),
+  /** Whether its bill is paid. */
+  pay: z.enum(['paid', 'partial', 'unpaid', 'refunded']).optional(),
   type: z.enum(['dine_in', 'takeaway', 'pickup', 'delivery']).optional(),
   customerId: id.optional(),
   before: id.optional(),
@@ -700,7 +708,8 @@ export async function listOrders(db: DB, input: unknown, limit = 50) {
         OR: [{ orderNo: contains }, { invoiceNo: contains }, { mobile: contains }, { customerName: contains }, { tableName: contains }, ...(seq !== null ? [{ orderSeq: seq }] : [])],
       }),
       businessDate: { gte: f.from, lte: f.to },
-      ...(f.status === 'unpaid' ? { status: { in: ['held', 'open'] } } : f.status === 'due' ? { due: { gt: 0 } } : f.status === 'paid' ? { status: 'confirmed', due: 0 } : f.status === 'refunded' ? { refunded: { gt: 0 } } : f.status === 'deleted' ? {} : { status: f.status }),
+...(f.status && f.status !== 'deleted' && { status: f.status === 'draft' ? { in: ['held', 'open'] } : f.status === 'closed' ? 'confirmed' : 'cancelled' }),
+      ...(f.pay && { AND: await paidAs(db, f.pay) }),
       type: f.type, customerId: f.customerId, id: f.before ? { lt: f.before } : undefined,
     },
     include: { payments: true, duePaid: { where: { payment: { voidedAt: null } }, include: { payment: { select: { method: true } } } }, items: { select: { qty: true, name: true } } },
@@ -710,7 +719,7 @@ export async function listOrders(db: DB, input: unknown, limit = 50) {
   return {
     more: rows.length > limit,
     orders: rows.slice(0, limit).map((o) => ({
-      ...pick(o, ['id', 'orderNo', 'invoiceNo', 'type', 'status', 'kitchenStatus', 'tableName', 'customerName', 'mobile', 'total', 'refunded', 'due', 'userName', 'mergedIntoId']),
+      ...pick(o, ['id', 'orderNo', 'invoiceNo', 'type', 'status', 'tableName', 'customerName', 'mobile', 'total', 'refunded', 'due', 'userName', 'mergedIntoId']),
       deleted: !!o.deletedAt,
       when: formatWhen(o.confirmedAt ?? o.createdAt),
       minutes: Math.floor((Date.now() - o.createdAt.getTime()) / 60000),
@@ -722,8 +731,11 @@ export async function listOrders(db: DB, input: unknown, limit = 50) {
 }
 export type OrderRow = Awaited<ReturnType<typeof listOrders>>['orders'][number]
 
-/** Move an order along: preparing, ready, served, completed. Whether it is paid has nothing to do with it. */
-export async function setStage(db: DB, id: number, stage: (typeof ORDER_STEPS)[number]) {
-  const { count } = await db.order.updateMany({ where: { id, status: { in: ['open', 'confirmed'] }, kitchenStatus: { not: 'none' } }, data: { kitchenStatus: stage } })
-  if (!count) throw new AppError(409, 'NOT_SENT', 'The kitchen does not have this order.')
+/** Bills by payment status, the same as payStatus says. Few are open at a time. */
+async function paidAs(db: Tx, pay: 'paid' | 'partial' | 'unpaid' | 'refunded'): Promise<Prisma.OrderWhereInput> {
+  const back = { refunded: { gt: 0, equals: db.order.fields.total } }
+  if (pay === 'refunded') return { status: 'confirmed', ...back }
+  if (pay === 'paid') return { status: 'confirmed', due: 0, NOT: back }
+  const open = await db.order.findMany({ where: { status: 'confirmed', due: { gt: 0 } }, select: { id: true, status: true, total: true, refunded: true, due: true } })
+  return { id: { in: open.filter((o) => payStatus(o) === pay).map((o) => o.id) } }
 }

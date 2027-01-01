@@ -104,8 +104,6 @@ export async function closeDays(db: DB, now = Date.now()): Promise<string[]> {
       const data = (await dayReport(tx, date)) as unknown as Prisma.InputJsonValue
       const { count } = await tx.dayReport.createMany({ data: [{ businessDate: date, data }], skipDuplicates: true })
       if (!count) return
-      // Food of a day that is over has been handed out, whether anyone pressed the buttons or not.
-      await tx.order.updateMany({ where: { businessDate: date, status: 'confirmed', kitchenStatus: { in: ['queued', 'preparing', 'ready', 'served'] } }, data: { kitchenStatus: 'completed' } })
       await audit(tx, { id: null, name: 'System' }, 'day.report', `Day report for ${date} saved`)
       const printer = s.pos.printDayReport && date === done.at(-1) ? await receiptPrinter(tx) : null
       if (printer) await enqueue(tx, { kind: 'day', printerId: printer.id, payload: { date }, dedupeKey: `day:${date}` })

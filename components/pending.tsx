@@ -1,5 +1,5 @@
 'use client'
-import { IndianRupee, Printer, Search, Trash2 } from 'lucide-react'
+import { History, IndianRupee, Printer, Search, Trash2 } from 'lucide-react'
 import Link from 'next/link'
 import { useState } from 'react'
 import { call } from '@/lib/client'
@@ -10,9 +10,10 @@ import { dayLabel } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { CollectDialog } from './collect'
 import { useAction, useDebounced, useSubmit } from './hooks'
-import { PayBadge, StageBadge } from './orders'
+import { PayBadge } from './orders'
 import { Period } from './period'
 import { Button } from './ui/button'
+import { Dialog } from './ui/dialog'
 import { Card, CardTitle, Empty, Loading, PageHead, td, th } from './ui/card'
 import { Input, Segmented } from './ui/form'
 import { useMethods, useUser } from './user'
@@ -25,6 +26,7 @@ export function Pending({ today, cloud }: { today: string; cloud: boolean }) {
   const [q, setQ] = useState('')
   const [range, setRange] = useState({ from: `${today.slice(0, 7)}-01`, to: today })
   const [taking, setTaking] = useState<PendingRow | null>(null)
+  const [past, setPast] = useState<number | null>(null)
   const { data, error, reload } = useAction('pending.list', { show, q: useDebounced(q.trim()), ...range }, 15_000)
   const { busy, submit } = useSubmit()
   const { label } = useMethods()
@@ -32,12 +34,12 @@ export function Pending({ today, cloud }: { today: string; cloud: boolean }) {
   const canOpen = can(user, 'pos')
   if (!data) return error ? <Empty title="Could not load the payments">{error}</Empty> : <Loading />
   const cards: [Show, string, { count: number; amount: number | null }][] = [
-    ['open', 'Total outstanding', data.totals.all], ['today', "From today's bills", data.totals.today], ['partial', 'Partly paid', data.totals.partial], ['done', 'Paid in full since', { count: data.totals.done, amount: null }],
+    ['open', 'Total outstanding', data.totals.all], ['today', "From today's bills", data.totals.today], ['partial', 'Partially paid', data.totals.partial], ['done', 'Collected in full', { count: data.totals.done, amount: null }],
   ]
   const dates = tab === 'received' || (tab === 'bills' && show === 'done')
   return (
     <>
-      <PageHead title="Pending payments" hint="Bills made with Pay later" />
+      <PageHead title="Pending collections" hint="Closed orders that are not paid in full" />
       <div className="mb-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
         {cards.map(([id, name, t]) => (
           <button key={id} aria-pressed={tab === 'bills' && show === id} onClick={() => (setTab('bills'), setShow(id))} className="rounded-card border-2 border-transparent bg-background p-4 text-left hover:border-border aria-pressed:border-primary">
@@ -55,19 +57,18 @@ export function Pending({ today, cloud }: { today: string; cloud: boolean }) {
         </div>
         {tab === 'bills' && (!data.rows.length ? <Empty title={q ? 'Nothing found' : show === 'done' ? 'None in this period' : 'Nothing is open'}>{!q && show === 'open' && 'Bills confirmed with Pay later wait here until they are paid.'}</Empty> : (
           <div className="overflow-x-auto px-2 pb-2"><table className="w-full min-w-[56rem] text-sm">
-            <thead><tr className="border-b">{['Bill', 'Order', 'Date', 'Customer', 'Table'].map((h) => <th key={h} className={th}>{h}</th>)}{['Amount', 'Paid', 'Still open'].map((h) => <th key={h} className={`${th} text-right`}>{h}</th>)}<th className={th}>Status</th><th /></tr></thead>
+            <thead><tr className="border-b">{['Invoice', 'Order', 'Order date', 'Customer'].map((h) => <th key={h} className={th}>{h}</th>)}{['Invoice amount', 'Amount paid', 'Outstanding'].map((h) => <th key={h} className={`${th} text-right`}>{h}</th>)}<th className={th}>Payment</th><th /></tr></thead>
             <tbody>{data.rows.map((o) => (
               <tr key={o.id} className="border-b last:border-0">
                 <td className={`${td} num font-bold whitespace-nowrap`}>{canOpen ? <Link className="underline" href={`/orders?open=${o.id}`}>{o.invoiceNo}</Link> : o.invoiceNo}</td>
-                <td className={`${td} num`}>{o.orderNo}</td>
+                <td className={`${td} num`}>{o.orderNo}<span className="block text-xs whitespace-nowrap text-muted-foreground">{o.table ? `Table ${o.table}` : o.type}</span></td>
                 <td className={`${td} num whitespace-nowrap`}>{o.when}</td>
                 <td className={td}>{o.customer || <span className="text-muted-foreground">Not named</span>}{o.mobile && <span className="num block text-xs text-muted-foreground">{o.mobile}</span>}</td>
-                <td className={td}>{o.table || o.type}</td>
                 <td className={`${td} num text-right`}>{money(o.total)}{o.refunded > 0 && <span className="block text-xs text-warning">{money(o.refunded)} refunded</span>}</td>
                 <td className={`${td} num text-right`}>{money(o.paid)}</td>
                 <td className={`${td} num text-right font-extrabold`}>{money(o.due)}</td>
-                <td className={td}><span className="flex flex-wrap gap-1"><PayBadge o={o} /><StageBadge o={o} /></span></td>
-                <td className={`${td} sticky right-0 bg-background text-right`}>{o.due > 0 && !cloud && <Button size="sm" variant="accent" onClick={() => setTaking(o)}><IndianRupee /> Collect</Button>}</td>
+                <td className={`${td} whitespace-nowrap`}><PayBadge o={o} /></td>
+                <td className={`${td} sticky right-0 bg-background`}><span className="flex justify-end gap-1.5"><Button size="sm" variant="outline" aria-label={`Payment history of ${o.invoiceNo}`} title="Payment history" onClick={() => setPast(o.id)}><History /></Button>{o.due > 0 && !cloud && <Button size="sm" variant="accent" onClick={() => setTaking(o)}><IndianRupee /> Collect</Button>}</span></td>
               </tr>
             ))}</tbody>
           </table></div>
@@ -101,7 +102,38 @@ export function Pending({ today, cloud }: { today: string; cloud: boolean }) {
           </div>
         )}
       </Card>
+      {past && <PayHistory id={past} print={!cloud && canOpen} onClose={() => setPast(null)} />}
       {taking && <CollectDialog order={taking} onClose={() => setTaking(null)} onDone={() => (setTaking(null), void reload())} />}
     </>
+  )
+}
+
+/** Every payment for one bill, from the moment it was made. */
+function PayHistory({ id, print, onClose }: { id: number; print: boolean; onClose: () => void }) {
+  const { data, error } = useAction('pending.history', { id })
+  const { busy, submit } = useSubmit()
+  const { label } = useMethods()
+  return (
+    <Dialog open onClose={onClose} title={data ? `Payments for ${data.invoiceNo}` : 'Payments'} className="sm:max-w-md">
+      <div className="space-y-4 overflow-y-auto p-6">
+        {!data ? (error ? <Empty title="Could not load the payments">{error}</Empty> : <Loading />) : (
+          <>
+            {!data.rows.length ? <p className="text-sm text-muted-foreground">Nothing has been paid yet.</p> : (
+              <ul className="divide-y">{data.rows.map((p) => (
+                <li key={p.key} className="flex items-center gap-3 py-2.5 text-sm">
+                  <span className="min-w-0 flex-1"><b>{p.kind}, {label(p.method)}</b>{p.removed && <span className="font-semibold text-danger"> (removed)</span>}<span className="num block text-muted-foreground">{p.when}, {p.user}{p.note && `, ${p.note}`}</span></span>
+                  <b className={cn('num', p.removed && 'line-through opacity-60')}>{money(p.amount)}</b>
+                  {print && p.ref && !p.removed && <Button size="sm" variant="ghost" disabled={busy} aria-label="Print the payment receipt" title="Print the payment receipt" onClick={() => submit(() => call('orders.print', { kind: 'payment', orderId: id, ref: p.ref! }))}><Printer /></Button>}
+                </li>
+              ))}</ul>
+            )}
+            <dl className="num space-y-1 border-t pt-3 text-sm">
+              {([['Invoice amount', data.total], ['Refunded', -data.refunded], ['Amount paid', data.paid]] as [string, number][]).filter(([l, v]) => v || l !== 'Refunded').map(([l, v]) => <div key={l} className="flex justify-between"><dt className="text-muted-foreground">{l}</dt><dd className="font-semibold">{money(v)}</dd></div>)}
+              <div className="flex justify-between text-lg font-extrabold"><dt>Outstanding</dt><dd>{rupees(data.due)}</dd></div>
+            </dl>
+          </>
+        )}
+      </div>
+    </Dialog>
   )
 }

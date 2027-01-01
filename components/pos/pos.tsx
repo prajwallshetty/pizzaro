@@ -1,6 +1,6 @@
 'use client'
 import { byCategory, onSale } from '@/lib/cart'
-import { BadgePercent, Check, ChefHat, Combine, Gift, ChevronUp, Clock, NotebookPen, Pause, Plus, Printer, RotateCcw, Search, SplitSquareHorizontal, Trash2, User, X } from 'lucide-react'
+import { BadgePercent, Check, CalendarClock, ChefHat, Combine, Gift, ChevronUp, Clock, NotebookPen, Pause, Plus, Printer, RotateCcw, Search, SplitSquareHorizontal, Trash2, User, X } from 'lucide-react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
@@ -11,6 +11,7 @@ import { ORDER_TYPES, PRINT_LABEL, TYPE_LABEL, type CartLine, type Menu, type Or
 import { cn } from '@/lib/utils'
 import { errorCode, useAction, useSubmit } from '../hooks'
 import { JobBadge, usePrintStatus } from '../print-status'
+import { StatusBadge } from '../orders'
 import { PrinterPill } from '../shell'
 import { BillCustomer, ShareBill } from '../share'
 import { Button, buttonVariants } from '../ui/button'
@@ -27,7 +28,7 @@ import { SplitDialog } from './split-dialog'
 import { useMethods } from '../user'
 import { useTill, type Till } from './use-till'
 
-type Open = null | 'pay' | 'customer' | 'discount' | 'orders' | 'note' | 'register' | 'clear'
+type Open = null | 'pay' | 'later' | 'customer' | 'discount' | 'orders' | 'note' | 'register' | 'clear'
 
 export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings: Settings; today: string }) {
   const live = useAction('menu.get', { all: false }, 60_000)
@@ -36,7 +37,7 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
   const { draft } = till
   const router = useRouter()
   const params = useSearchParams()
-  const unpaid = useAction('orders.list', { status: 'unpaid' }, 10_000)
+  const held = useAction('orders.list', { status: 'draft' }, 10_000)
   const register = useAction('register.state', {}, 30_000)
   const { reload: reloadPrint } = usePrintStatus()
   const { busy, submit } = useSubmit()
@@ -51,10 +52,10 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
   /** Set when the server wants a manager's PIN: what to do once it is typed. */
   const [ask, setAsk] = useState<((pin: string) => Promise<unknown>) | null>(null)
   /** Asked first when a sent order would lose food, or is left with unsent changes. */
-  const [changing, setChanging] = useState<null | 'kitchen' | 'pay' | 'leave'>(null)
+  const [changing, setChanging] = useState<null | 'kitchen' | 'pay' | 'later' | 'leave'>(null)
   const search = useRef<HTMLInputElement>(null)
 
-  // Links such as /pos?order=12 open an unpaid order; /pos?new=1 starts a new one.
+  // Links such as /pos?order=12 open an order on hold; /pos?new=1 starts a new one.
   useEffect(() => {
     const id = Number(params.get('order'))
     if (!till.ready || (!id && !params.get('new'))) return
@@ -85,7 +86,7 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
     return submit(async () => {
       try {
         const { order } = await call('orders.save', till.payload(mode, payments, pin, quoteId))
-        void unpaid.reload()
+        void held.reload()
         reloadPrint()
         return order
       } catch (e) {
@@ -100,7 +101,7 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
           till.load(o)
           throw new Error(`Order ${o.orderNo} was already saved or changed. This is how it is now: check it, and add what is missing.`)
         }
-        if (code === 'ALREADY_BILLED') (till.reset(), setOpen(null), void unpaid.reload())
+        if (code === 'ALREADY_BILLED') (till.reset(), setOpen(null), void held.reload())
         throw e
       }
     })
@@ -110,13 +111,15 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
   const finish = (o: OrderDTO) => (setLast(o), setOpen(null), setSheet(o.status === 'confirmed' && matchMedia('(max-width: 1023px)').matches), till.reset())
 
   const sentAlready = draft.saved?.status === 'open'
-  const pay = (sure = false) => {
+  /** Confirm the order: the invoice and the KOT print and it is closed, whether it is paid now or later. */
+  const pay = (how: 'pay' | 'later' = 'pay', sure = false) => {
     if (!canSave) return void (till.problem && toast.error(till.problem))
     if (needsAddress) return setOpen('customer')
-    if (!sure && sentAlready && till.changes.removed.length) return setChanging('pay')
+    if (!sure && sentAlready && till.changes.removed.length) return setChanging(how)
     if (register.data && !register.data.open) return setOpen('register')
-    setOpen('pay')
+    setOpen(how)
   }
+  /** Only for an order that went to the kitchen without a bill, before orders closed with their KOT. */
   const kitchen = async (sure = false) => {
     if (!canSave) return void (till.problem && toast.error(till.problem))
     if (needsAddress) return setOpen('customer')
@@ -144,7 +147,7 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
     till.load(o)
     setOpen(null)
   }
-  /** Put another unpaid order into this one, so both are paid together. */
+  /** Put another order on hold into this one, so both are paid together. */
   async function join(otherId: number) {
     if (!draft.saved || dirty(till)) {
       const o = await save(draft.saved?.status === 'open' ? 'kitchen' : 'hold')
@@ -156,7 +159,7 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
   }
   async function joinInto(o: { id: number; version: number }, otherId: number) {
     const all = await submit(() => call('orders.merge', { orderId: o.id, version: o.version, otherId }), 'Orders joined into one bill')
-    if (all) (till.load(all), setOpen(null), void unpaid.reload(), reloadPrint())
+    if (all) (till.load(all), setOpen(null), void held.reload(), reloadPrint())
   }
   async function split() {
     if (!canSave) return
@@ -168,7 +171,7 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
     const onKey = (e: KeyboardEvent) => {
       if (open || editing || splitting || ask || changing) return
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement
-      const run = { F2: () => void hold(), F4: () => void hold(), F6: () => setOpen('orders'), F8: () => void kitchen(), F9: () => pay() }[e.key]
+      const run = { F2: () => void hold(), F4: () => void hold(), F6: () => setOpen('orders'), F8: () => pay('later'), F9: () => pay() }[e.key]
       if (run) (e.preventDefault(), run())
       else if (e.key === '/' && !typing) (e.preventDefault(), search.current?.focus())
     }
@@ -186,7 +189,7 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
   }
   const cart = (
     <Cart
-      till={till} s={s} menu={menu} busy={busy} last={last} onLast={setLast} onDone={() => (setLast(null), setSheet(false))} onOpen={setOpen} onPay={() => pay()} onHold={hold} onKitchen={() => void kitchen()} onUndo={undo} onSplit={split}
+      till={till} s={s} menu={menu} busy={busy} last={last} onLast={setLast} onDone={() => (setLast(null), setSheet(false))} onOpen={setOpen} onPay={() => pay()} onLater={() => pay('later')} onHold={hold} onKitchen={() => void kitchen()} onUndo={undo} onSplit={split}
       onEdit={(at) => {
         const line = draft.lines[at]
         const product = menu.products.find((p) => p.id === line.productId)
@@ -206,7 +209,7 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
             />
             <kbd className="absolute top-2.5 right-3 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground max-sm:hidden">/</kbd>
           </div>
-          <Button variant="outline" onClick={() => setOpen('orders')}><Clock /> Unpaid orders <Badge tone={unpaid.data?.orders.length ? 'lavender' : 'neutral'}>{unpaid.data?.orders.length ?? 0}</Badge></Button>
+          <Button variant="outline" onClick={() => setOpen('orders')}><Clock /> On hold <Badge tone={held.data?.orders.length ? 'lavender' : 'neutral'}>{held.data?.orders.length ?? 0}</Badge></Button>
           <span className="hidden xl:block"><PrinterPill /></span>
         </div>
         <div className="space-y-2">
@@ -245,15 +248,15 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
       {editing && <Customizer {...editing} menu={menu} s={s} onClose={() => setEditing(null)} onDone={(l) => (editing.at < 0 ? till.add(l) : till.replace(editing.at, l), setEditing(null))} />}
       {open === 'customer' && <CustomerDialog till={till} onClose={() => setOpen(null)} />}
       {open === 'discount' && <DiscountDialog till={till} menu={menu} s={s} today={today} onClose={() => setOpen(null)} />}
-      {open === 'pay' && <PayDialog till={till} busy={busy} onClose={() => setOpen(null)} onConfirm={async (p, pin, quoteId) => {
+      {(open === 'pay' || open === 'later') && <PayDialog till={till} later={open === 'later'} busy={busy} onClose={() => setOpen(null)} onConfirm={async (p, pin, quoteId) => {
         const o = await save('bill', p, pin, quoteId)
         if (o) finish(o)
       }} />}
       {splitting && <SplitDialog order={splitting} onClose={() => setSplitting(null)} onDone={(a, b) => {
         setSplitting(null)
         till.load(a)
-        void unpaid.reload()
-        toast.success(`Bill ${a.orderNo} now, then ${b.orderNo} from Unpaid orders`, { id: 'done' })
+        void held.reload()
+        toast.success(`Bill ${a.orderNo} now, then ${b.orderNo} from On hold`, { id: 'done' })
       }} />}
       {open === 'note' && (
         <Dialog open onClose={() => setOpen(null)} title="Note for the whole order">
@@ -266,7 +269,7 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
       {changing && draft.saved && (
         <ChangeDialog
           till={till} busy={busy} leaving={changing === 'leave'} onClose={() => setChanging(null)}
-          onSend={() => (setChanging(null), changing === 'pay' ? pay(true) : void kitchen(true))}
+          onSend={() => (setChanging(null), changing === 'pay' || changing === 'later' ? pay(changing, true) : void kitchen(true))}
           onNew={() => (setChanging(null), till.fork())}
           onUndo={() => (changing === 'leave' ? (setChanging(null), till.reset(), setSheet(false)) : void undo())}
         />
@@ -289,19 +292,20 @@ export function Pos({ menu: first, settings: s, today }: { menu: Menu; settings:
       )}
       {open === 'register' && <OpenRegister suggest={register.data?.lastCounted ?? null} onClose={() => setOpen(null)} onDone={() => (register.setData({ open: true, lastCounted: null }), setOpen('pay'))} />}
       {open === 'orders' && (
-        <Dialog open onClose={() => setOpen(null)} title="Unpaid orders" className="sm:max-w-3xl">
+        <Dialog open onClose={() => setOpen(null)} title="Orders on hold" className="sm:max-w-3xl">
           <div className="grid gap-3 overflow-y-auto p-6 sm:grid-cols-2">
-            {unpaid.data?.orders.map((o) => (
+            {held.data?.orders.some((o) => o.status === 'open') && <p className="rounded-2xl bg-warning-soft px-4 py-3 text-sm text-warning sm:col-span-2">Orders marked <b>Not billed</b> went to the kitchen before, without a bill. Open each one and confirm it with Pay now or Pay later, or cancel it under Orders.</p>}
+            {held.data?.orders.map((o) => (
               <div key={o.id} className="flex flex-col rounded-2xl border">
                 <button disabled={busy} onClick={() => openOrder(o.id)} className="flex-1 rounded-2xl p-4 text-left hover:bg-muted">
-                  <span className="mb-1 flex items-center justify-between"><b className="text-lg">{o.orderNo}{o.tableName && `, table ${o.tableName}`}</b><Badge tone={o.status === 'open' ? 'blue' : 'neutral'}>{o.status === 'open' ? 'In kitchen' : 'On hold'}</Badge></span>
+                  <span className="mb-1 flex items-center justify-between"><b className="text-lg">{o.orderNo}{o.tableName && `, table ${o.tableName}`}</b><StatusBadge o={o} /></span>
                   <span className="line-clamp-2 text-sm text-muted-foreground">{o.summary}</span>
                   <span className="mt-2 flex justify-between text-sm"><span>{TYPE_LABEL[o.type]}{o.customerName && `, ${o.customerName}`}, {o.minutes} min</span><b className="num">{rupees(o.total)}</b></span>
                 </button>
                 {draft.lines.length > 0 && o.id !== draft.saved?.id && <button disabled={busy || !canSave} onClick={() => join(o.id)} className="flex h-11 items-center justify-center gap-2 border-t text-sm font-bold hover:bg-muted disabled:opacity-40"><Combine className="size-4" /> Join with {draft.saved ? `order ${draft.saved.orderNo}` : 'the current cart'}</button>}
               </div>
             ))}
-            {!unpaid.data?.orders.length && <div className="sm:col-span-2"><Empty title="No unpaid orders">Orders you hold or send to the kitchen before payment wait here.</Empty></div>}
+            {!held.data?.orders.length && <div className="sm:col-span-2"><Empty title="Nothing on hold">Hold keeps a cart for later. Nothing prints until you confirm it.</Empty></div>}
           </div>
         </Dialog>
       )}
@@ -341,8 +345,8 @@ function OpenRegister({ suggest, onClose, onDone }: { suggest: number | null; on
   )
 }
 
-type CartProps = { till: Till; s: Settings; menu: Menu; busy: boolean; last: OrderDTO | null; onLast: (o: OrderDTO) => void; onDone: () => void; onOpen: (o: Open) => void; onPay: () => void; onHold: () => void; onKitchen: () => void; onUndo: () => void; onSplit: () => void; onEdit: (at: number) => void }
-function Cart({ till, s, menu, busy, last, onLast, onDone, onOpen, onPay, onHold, onKitchen, onUndo, onSplit, onEdit }: CartProps) {
+type CartProps = { till: Till; s: Settings; menu: Menu; busy: boolean; last: OrderDTO | null; onLast: (o: OrderDTO) => void; onDone: () => void; onOpen: (o: Open) => void; onPay: () => void; onLater: () => void; onHold: () => void; onKitchen: () => void; onUndo: () => void; onSplit: () => void; onEdit: (at: number) => void }
+function Cart({ till, s, menu, busy, last, onLast, onDone, onOpen, onPay, onLater, onHold, onKitchen, onUndo, onSplit, onEdit }: CartProps) {
   const { draft, totals: t, off } = till
   // After a bill this side shows what can still be done with it. Tapping any product starts the next order.
   if (!draft.lines.length && !draft.saved && last?.status === 'confirmed') return <div className="min-h-0 flex-1 overflow-y-auto px-4"><LastBill key={last.id} order={last} onChange={onLast} onDone={onDone} /></div>
@@ -354,7 +358,7 @@ function Cart({ till, s, menu, busy, last, onLast, onDone, onOpen, onPay, onHold
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-lg font-bold">{draft.saved ? `Order ${draft.saved.orderNo}` : 'New order'}</h2>
           <span className="flex items-center gap-1.5">
-            {draft.saved && <Badge tone={sentCount ? 'blue' : 'neutral'}>{sentCount ? 'In kitchen' : 'On hold'}</Badge>}
+            {draft.saved && <Badge tone={sentCount ? 'warn' : 'neutral'}>{sentCount ? 'Not billed' : 'On hold'}</Badge>}
             {draft.lines.length > 0 && !draft.saved && <button aria-label="Empty the cart" title="Empty the cart" onClick={() => onOpen('clear')} className="grid size-9 place-items-center rounded-full hover:bg-muted"><Trash2 className="size-4" /></button>}
             {draft.saved && <Button size="sm" variant="outline" onClick={onHold}><Plus /> New order</Button>}
           </span>
@@ -415,7 +419,9 @@ function Cart({ till, s, menu, busy, last, onLast, onDone, onOpen, onPay, onHold
         )}
         <div className="grid grid-cols-4 gap-2">
           <Tool icon={<Pause />} label="Hold" hint="F4" disabled={busy || !draft.lines.length || sentCount} onClick={onHold} />
-          <Tool icon={<ChefHat />} label={sentCount ? 'Save changes' : 'Kitchen'} hint="F8" disabled={busy || !draft.lines.length || (sentCount && !dirty(till) && !till.changes.details)} onClick={onKitchen} />
+{sentCount && (dirty(till) || till.changes.details)
+            ? <Tool icon={<ChefHat />} label="Save changes" disabled={busy || !draft.lines.length} onClick={onKitchen} />
+            : <Tool icon={<CalendarClock />} label="Pay later" hint="F8" disabled={busy || !draft.lines.length || !!till.problem} onClick={onLater} />}
           <Tool icon={<BadgePercent />} label="Discount" disabled={!draft.lines.length} onClick={() => onOpen('discount')} />
           <Tool icon={<SplitSquareHorizontal />} label="Split" disabled={busy || till.count < 2} onClick={onSplit} />
         </div>
@@ -441,7 +447,7 @@ function LastBill({ order, onChange, onDone }: { order: OrderDTO; onChange: (o: 
     return (
       <div className="space-y-4 py-5">
         <div className="rounded-3xl bg-blue-soft p-5 text-center">
-          <p className="font-semibold">Sent to the kitchen</p>
+          <p className="font-semibold">Changes saved, not billed yet</p>
           <p className="num text-4xl font-extrabold">{order.orderNo}</p>
           <p className="text-sm">{TYPE_LABEL[order.type]}{order.tableName && `, table ${order.tableName}`}</p>
         </div>
@@ -456,9 +462,9 @@ function LastBill({ order, onChange, onDone }: { order: OrderDTO; onChange: (o: 
       <div className="rounded-3xl bg-green-soft p-5">
         <div className="mb-3 flex items-center gap-3">
           <span className="grid size-11 shrink-0 place-items-center rounded-full bg-green text-white"><Check className="size-6" strokeWidth={3} /></span>
-          <p><b className="block text-xl leading-tight">{order.due ? 'Order confirmed' : 'Order completed'}</b><span className="num text-sm">Order {order.orderNo}{order.tableName && `, table ${order.tableName}`}</span></p>
+          <p><b className="block text-xl leading-tight">Order closed</b><span className="num text-sm">Order {order.orderNo}{order.tableName && `, table ${order.tableName}`}</span></p>
         </div>
-        {order.due > 0 && <p className="num mb-3 flex items-center justify-between rounded-2xl bg-warning-soft px-4 py-2.5 font-bold text-warning"><span>{order.due < order.total ? 'Partly paid, still open' : 'Payment pending'}</span><span>{rupees(order.due)}</span></p>}
+        {order.due > 0 && <p className="num mb-3 flex items-center justify-between rounded-2xl bg-warning-soft px-4 py-2.5 font-bold text-warning"><span>{order.due < order.total ? 'Partially paid, still due' : 'Unpaid'}</span><span>{rupees(order.due)}</span></p>}
         {data && <ReceiptFeed order={order} job={data.jobs.filter((j) => j.kind === 'receipt').sort((a, b) => b.id - a.id)[0]} method={label} />}
       </div>
       <div className="grid grid-cols-2 gap-2">

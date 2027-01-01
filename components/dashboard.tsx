@@ -10,7 +10,7 @@ import { TYPE_LABEL } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { Bars, Parts, SERIES } from './charts'
 import { useAction } from './hooks'
-import { StatusBadge } from './orders'
+import { PayBadge, StatusBadge } from './orders'
 import { buttonVariants } from './ui/button'
 import { Badge, Card, CardTitle, Empty, Loading, PageHead } from './ui/card'
 import { Segmented } from './ui/form'
@@ -42,6 +42,14 @@ export function Dashboard({ first, cloud }: { first: OutputOf<'dashboard.get'>; 
             <Kpi icon={<Wallet />} tone="bg-lavender-soft text-[#5b48d0]" label="Average bill" value={rupees(d.now.average)} now={d.now.average} before={d.before.average} versus={versus} />
             <Kpi icon={<Banknote />} tone="bg-green-soft text-green" label="Profit, estimated" value={rupees(d.profit.profit)} note={d.profit.food || !d.now.bills ? 'After ingredients and expenses' : 'Without ingredient cost: set recipes in Inventory'} />
           </div>
+          <section aria-label="Orders and collections" className="num grid grid-cols-2 gap-x-4 gap-y-4 rounded-card bg-background p-5 sm:grid-cols-3 2xl:grid-cols-6">
+            <Count label="Closed orders" value={String(d.bills.closed)} note={d.bills.refunded ? `${d.bills.refunded} refunded` : now} />
+            <Count label="Paid invoices" value={String(d.bills.paid)} />
+            <Count label="Partially paid" value={String(d.bills.partial)} />
+            <Count label="Unpaid invoices" value={String(d.bills.unpaid)} />
+            <Count label="Outstanding, all dates" value={rupees(d.due.total)} note={`${d.due.count} ${d.due.count === 1 ? 'invoice' : 'invoices'}`} href="/payments" />
+            <Count label={d.span === 'day' ? "Today's collections" : `Collections ${now.toLowerCase()}`} value={rupees(d.collected.total)} note={d.collected.later ? `${rupees(d.collected.later)} of it for Pay later` : 'Money that came in'} />
+          </section>
           <div className="num flex flex-wrap gap-x-8 gap-y-2 rounded-card bg-background px-5 py-3.5 text-sm">
             <Fact icon={<BadgePercent />} label="Discounts" value={rupees(d.now.discount)} />
             <Fact icon={<Landmark />} label="GST collected" value={rupees(d.now.gst)} />
@@ -86,7 +94,7 @@ export function Dashboard({ first, cloud }: { first: OutputOf<'dashboard.get'>; 
                       <b className="num w-14">{o.orderNo}</b>
                       <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">{o.summary}</span>
                       <span className="hidden text-sm text-muted-foreground sm:block">{TYPE_LABEL[o.type]}</span>
-                      <StatusBadge o={o} />
+                      {o.status === 'confirmed' ? <PayBadge o={o} /> : <StatusBadge o={o} />}
                       <b className="num w-20 text-right">{rupees(o.total)}</b>
                     </Link>
                   </li>
@@ -126,9 +134,8 @@ export function Dashboard({ first, cloud }: { first: OutputOf<'dashboard.get'>; 
             <CardTitle title="Least sold" hint={now}><Link href="/reports#slow" className="text-sm font-bold underline">All</Link></CardTitle>
             {!d.now.bills ? <p className="text-sm text-muted-foreground">Nothing sold yet.</p> : <ul className="num space-y-2 text-sm">{d.least.map((p) => <li key={p.name} className="flex justify-between gap-3"><span className="truncate font-semibold">{p.name}</span><span className="text-muted-foreground">{p.qty} sold</span></li>)}</ul>}
           </Card>
-          {d.due.count > 0 && <Card><CardTitle title="Pending payments" hint={`${d.due.count} ${d.due.count === 1 ? 'bill' : 'bills'}, ${rupees(d.due.total)} still to come in`} /><Link href="/payments" className={buttonVariants({ variant: 'outline', size: 'sm' })}>Collect</Link></Card>}
-          {d.unpaid.count > 0 && (
-            <Card><CardTitle title="Orders not billed yet" hint={`${d.unpaid.count} worth ${rupees(d.unpaid.total)}`} /><Link href="/orders?status=unpaid" className={buttonVariants({ variant: 'outline', size: 'sm' })}>Show them</Link></Card>
+          {d.drafts.count > 0 && (
+            <Card><CardTitle title="Orders on hold" hint={`${d.drafts.count} worth ${rupees(d.drafts.total)}`} /><Link href="/orders?status=draft" className={buttonVariants({ variant: 'outline', size: 'sm' })}>Show them</Link></Card>
           )}
           <Card>
             <CardTitle title="Stock running low"><Link href="/inventory" className="text-sm font-bold underline">Inventory</Link></CardTitle>
@@ -145,6 +152,11 @@ export function Dashboard({ first, cloud }: { first: OutputOf<'dashboard.get'>; 
 }
 
 const Fact = ({ icon, label, value }: { icon: ReactNode; label: string; value: string }) => <span className="flex items-center gap-2 [&_svg]:size-4 [&_svg]:text-muted-foreground">{icon}<span className="text-muted-foreground">{label}</span><b>{value}</b></span>
+
+function Count({ label, value, note, href }: { label: string; value: string; note?: string; href?: string }) {
+  const body = <><span className="block text-sm leading-tight font-semibold text-muted-foreground">{label}</span><b className="mt-1 block text-xl font-extrabold tracking-tight">{value}</b>{note && <span className={cn('block text-xs text-muted-foreground', href && 'underline')}>{note}</span>}</>
+  return href ? <Link href={href}>{body}</Link> : <div>{body}</div>
+}
 
 /** One measure, largest first. */
 function Rank({ rows }: { rows: { name: string; value: number; note: string }[] }) {

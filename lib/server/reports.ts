@@ -449,7 +449,7 @@ export async function dashboard(db: Tx, today: string, span: Span = 'day') {
   const trendFrom = span === 'month' ? from : addDays(today, -13)
   const days = Math.round((Date.parse(today) - Date.parse(trendFrom)) / 86_400_000) + 1
   const sold = (r: Range) => Prisma.sql`SELECT i."productId", sum(i.qty)::int AS qty, sum(i."netTotal")::float8 AS total FROM "OrderItem" i JOIN "Order" o ON o.id = i."orderId" WHERE ${confirmed(r)} GROUP BY 1`
-  const [current, past, payments, hours, top, least, categories, cashiers, trendRows, types, estimate, stock, held, cancelled, feedback] = await Promise.all([
+  const [current, past, payments, hours, top, least, categories, cashiers, trendRows, types, estimate, stock, held, cancelled, feedback, [bills], later] = await Promise.all([
     headline(db, now), headline(db, before), moneyIn(db, now), hourly(db, now),
     db.$queryRaw<{ name: string; image: string | null; qty: number; total: number }[]>`SELECT p.name, p.image, s.qty, s.total FROM (${sold(now)}) s JOIN "Product" p ON p.id = s."productId" ORDER BY qty DESC, total DESC LIMIT 5`,
     db.$queryRaw<{ name: string; qty: number }[]>`SELECT p.name, COALESCE(s.qty, 0)::int AS qty FROM "Product" p LEFT JOIN (${sold(now)}) s ON p.id = s."productId" WHERE p.active AND p.available ORDER BY qty, COALESCE(s.total, 0), p.name LIMIT 5`,
@@ -463,6 +463,12 @@ export async function dashboard(db: Tx, today: string, span: Span = 'day') {
     db.order.groupBy({ by: ['status'], where: { status: { in: ['held', 'open'] } }, _count: true, _sum: { total: true } }),
     db.order.aggregate({ where: { status: 'cancelled', mergedIntoId: null, businessDate: { gte: from, lte: today } }, _count: true, _sum: { total: true } }),
     ratings(db, now),
+    // The same rules as payStatus.
+    db.$queryRaw<{ closed: number; refunded: number; paid: number; unpaid: number; partial: number }[]>`
+      SELECT count(*)::int AS closed, (count(*) FILTER (WHERE p = 'refunded'))::int AS refunded, (count(*) FILTER (WHERE p = 'paid'))::int AS paid,
+        (count(*) FILTER (WHERE p = 'unpaid'))::int AS unpaid, (count(*) FILTER (WHERE p = 'partial'))::int AS partial
+      FROM (SELECT CASE WHEN o.refunded > 0 AND o.refunded = o.total THEN 'refunded' WHEN o.due = 0 THEN 'paid' WHEN o.due >= o.total - o.refunded THEN 'unpaid' ELSE 'partial' END AS p FROM "Order" o WHERE ${confirmed(now)}) x`,
+    db.partyPayment.aggregate({ where: { kind: 'customer', voidedAt: null, businessDate: { gte: now.from, lte: now.to } }, _sum: { amount: true } }),
   ])
   return {
     feedback,
@@ -479,7 +485,8 @@ export async function dashboard(db: Tx, today: string, span: Span = 'day') {
     }),
     lowStock: stock.filter((s) => s.low).map((s) => ({ id: s.id, name: s.name, unit: s.unit, total: s.total, lowLevel: s.lowLevel })),
     due: await db.order.aggregate({ where: { status: 'confirmed', due: { gt: 0 } }, _count: true, _sum: { due: true } }).then((x) => ({ count: x._count, total: x._sum.due ?? 0 })),
-    unpaid: { count: held.reduce((a, h) => a + h._count, 0), total: held.reduce((a, h) => a + (h._sum.total ?? 0), 0) },
+    bills, collected: { total: payments.reduce((a, p) => a + p.amount, 0), later: later._sum.amount ?? 0 },
+    drafts: { count: held.reduce((a, h) => a + h._count, 0), total: held.reduce((a, h) => a + (h._sum.total ?? 0), 0) },
   }
 }
 export type Dashboard = Awaited<ReturnType<typeof dashboard>>

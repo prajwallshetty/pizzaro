@@ -35,7 +35,7 @@ describe('deleting bills', () => {
     const o = await sell(shop, [shop.line('Cola')])
     await closeShift(shop.db, 0, '', shop.who)
     await expect(del(o.id)).rejects.toThrow('Refund all of it first')
-    expect(await all('confirmed')).toContain(o.id)
+    expect(await all('closed')).toContain(o.id)
     await openShift(shop.db, 0, shop.who, NOON)
     await refundOrder(shop.db, { clientRef: ref(), orderId: o.id, items: [{ itemId: o.items[0].id, qty: 1 }], method: 'cash', reason: 'Wrong bill', restock: true }, shop.who, 'Asha', NOON)
     await del(o.id)

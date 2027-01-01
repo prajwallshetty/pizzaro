@@ -19,7 +19,7 @@ const ABOUT: Record<Role, string> = {
   owner: 'Everything except changing permissions',
   manager: 'Everything except settings and staff. Approves refunds, cancellations and large discounts',
   cashier: 'Billing, orders, customers, cash register and expenses',
-  kitchen: 'Kitchen screen, and marking items sold out',
+  kitchen: 'Marking items sold out',
   inventory: 'Stock, purchases, suppliers and recipes',
 }
 

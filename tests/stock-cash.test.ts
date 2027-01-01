@@ -3,7 +3,7 @@ import { cancelOrder, refundOrder, saveOrder } from '@/lib/server/orders'
 import { addExpense, closeShift, currentShift, moveCash, voidExpense } from '@/lib/server/register'
 import { applyMoves, recordPurchase, stockList } from '@/lib/server/stock'
 import { inTx } from '@/lib/server/db'
-import { draft, newShop, NOON, ref, sell, type Shop } from './helpers'
+import { draft, newShop, NOON, ref, sell, type Shop, sentWithoutBill } from './helpers'
 
 let shop: Shop
 let cheese: number
@@ -61,7 +61,7 @@ it('puts stock back only when the food was not made', async () => {
 })
 
 it('counts an unpaid order that was already made as wastage', async () => {
-  const o = (await saveOrder(shop.db, await draft(shop, [shop.line('Margherita', { s: 'M' })], { mode: 'kitchen' }), shop.who, undefined, NOON)).order
+  const o = await sentWithoutBill(shop, [shop.line('Margherita', { s: 'M' })])
   expect((await stock(cheese)).total).toBe(1440) // used only when billed
   await cancelOrder(shop.db, { orderId: o.id, reason: 'walked out', restock: false }, shop.who, 'Boss', true, NOON)
   expect((await stock(cheese)).total).toBe(1320)
@@ -100,6 +100,7 @@ it('can take ingredients when the kitchen starts, and never twice', async () => 
   let [version, mode] = [0, 'hold' as 'hold' | 'kitchen' | 'bill']
   let o = await save(2, {})
   expect(await left()).toBe(1000)
+  await db.order.update({ where: { id: o.id }, data: { status: 'open' } })
   ;[version, mode] = [o.version, 'kitchen']
   o = await save(2, { itemId: o.items[0].id })
   expect(await left()).toBe(900)

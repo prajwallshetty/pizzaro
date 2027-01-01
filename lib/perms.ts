@@ -4,8 +4,8 @@ import type { Role } from './types'
 export const PERMS = {
   dashboard: ['See the dashboard', ['manager']],
   pos: ['Take orders and bill', ['manager', 'cashier']],
-  kitchen: ['Kitchen screen and reprinting tickets', ['manager', 'cashier', 'kitchen']],
-  'bill.cancel': ['Cancel bills and orders the kitchen has', ['manager']],
+  kitchen: ['Retry tickets that did not print', ['manager', 'cashier', 'kitchen']],
+  'bill.cancel': ['Cancel bills', ['manager']],
   'bill.delete': ['Delete bills, with their own PIN', ['manager']],
   'bill.refund': ['Refund bills', ['manager']],
   'bill.free': ['Give items away (complimentary)', ['manager']],
@@ -38,7 +38,9 @@ export type RolePerms = Partial<Record<(typeof EDITABLE_ROLES)[number], string[]
 export function permsOf(role: Role, saved: RolePerms): Perm[] {
   if (role === 'super_admin') return ['any', ...PERM_IDS]
   const own = saved[role] ?? PERM_IDS.filter((p) => role === 'owner' || (PERMS[p][1] as Role[]).includes(role))
-  return ['any', ...PERM_IDS.filter((p) => own.includes(p))]
+  const mine = PERM_IDS.filter((p) => own.includes(p))
+  // The Kitchen screen is gone; someone who had only that one still needs a page to land on.
+  return ['any', ...(mine.includes('kitchen') && !hasPage(mine) ? [...mine, 'menu.sellout' as const] : mine)]
 }
 
 /** The server checks this on every action; the screens only hide buttons. */
@@ -46,10 +48,10 @@ export const can = (who: { perms: Perm[] }, perm: Perm) => who.perms.includes(pe
 
 /** Screens and what each needs, in the order used to pick someone's first page. */
 const PAGES: [string, Perm][] = [
-  ['/', 'dashboard'], ['/pos', 'pos'], ['/kitchen', 'kitchen'], ['/inventory', 'inventory'], ['/register', 'register'], ['/expenses', 'expenses'],
+  ['/', 'dashboard'], ['/pos', 'pos'], ['/inventory', 'inventory'], ['/register', 'register'], ['/expenses', 'expenses'],
   ['/payments', 'customers.due'], ['/customers', 'customers'], ['/menu', 'menu.sellout'], ['/quotes', 'quotes'], ['/accounts', 'accounts'], ['/attendance', 'attendance'], ['/reports', 'reports'], ['/feedback', 'reports'], ['/profit', 'reports'], ['/staff', 'audit'], ['/settings', 'settings'],
 ]
-const FIRST: Partial<Record<Role, string>> = { cashier: '/pos', kitchen: '/kitchen', inventory: '/inventory' }
+const FIRST: Partial<Record<Role, string>> = { cashier: '/pos', kitchen: '/menu', inventory: '/inventory' }
 export const hasPage = (perms: string[]) => PAGES.some(([, p]) => perms.includes(p))
 export function home(who: { role: Role; perms: Perm[] }): string {
   const mine = PAGES.filter(([, p]) => can(who, p)).map(([path]) => path)

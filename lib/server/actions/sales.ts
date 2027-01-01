@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { AppError } from '../../errors'
 import { can } from '../../perms'
 import { formatWhen } from '../../time'
-import { ORDER_STEPS, type KotLine } from '../../types'
+import type { KotLine } from '../../types'
 import { approver, confirmOwnPin, type SessionUser } from '../auth'
 import { audit, inTx, type DB } from '../db'
 import { acknowledgeJob, jobsForOrder, printStatus, requestPrint, retryJob } from '../jobs'
@@ -88,24 +88,6 @@ export const sales = {
   'print.status': query('any', z.object({ orderId: id.nullable() }), async ({ db, input }) => printStatus(db, input.orderId)),
   'print.retry': command('kitchen', byId, async ({ db, input }) => ({ queued: await retryJob(db, input.id) })),
   'print.ack': command('kitchen', z.object({ id, didPrint: z.boolean() }), async ({ db, input }) => acknowledgeJob(db, input.id, input.didPrint)),
-
-  'kitchen.board': query('kitchen', z.object({}), async ({ db, now }) => {
-    const rows = await db.order.findMany({
-      where: { status: { in: ['open', 'confirmed'] }, kitchenStatus: { in: ['queued', 'preparing', 'ready'] }, createdAt: { gt: new Date(now - 18 * 3_600_000) } },
-      include: { items: { orderBy: { id: 'asc' } }, kots: { orderBy: { id: 'asc' } } }, orderBy: { id: 'asc' }, take: 100,
-    })
-    return rows.map((o) => ({
-      id: o.id, orderNo: o.orderNo, type: o.type, tableName: o.tableName, customerName: o.customerName, note: o.note, status: o.kitchenStatus, changed: o.kots.some((k) => k.kind === 'change'),
-      minutes: Math.max(0, Math.floor((now - (o.kots[0]?.at ?? o.createdAt).getTime()) / 60000)),
-      items: o.items.filter((i) => i.sentQty).map((i) => ({
-        id: i.id, qty: i.sentQty, name: i.name, size: i.size, note: i.note, mods: (i.mods as { name: string }[]).map((m) => m.name),
-        parts: (i.config as { choices: number[] }).choices.length ? (i.parts as { name: string }[]).map((p) => p.name) : [],
-      })),
-    }))
-  }),
-  'kitchen.status': command('kitchen', z.object({ id, status: z.enum(ORDER_STEPS) }), async ({ db, input }) => {
-    await db.order.updateMany({ where: { id: input.id, status: { in: ['open', 'confirmed'] } }, data: { kitchenStatus: input.status } })
-  }),
 
   'customers.search': query('customers', z.object({ q: z.string().trim().max(40) }), async ({ db, input }) => {
     const contains = { contains: input.q.replace(/[\\%_]/g, '\\$&'), mode: 'insensitive' as const }

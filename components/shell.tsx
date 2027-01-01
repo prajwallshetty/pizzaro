@@ -1,6 +1,6 @@
 'use client'
 import {
-  Banknote, BookOpenText, CalendarCheck, CalendarClock, ChartColumn, ChefHat, ClipboardList, LayoutGrid, LogOut, Menu as MenuIcon, Package, Plus, Printer, Quote, Percent, ReceiptIndianRupee, ScanLine, Settings, Star, UserCog, Users, UtensilsCrossed, KeyRound, CloudOff,
+  Banknote, BookOpenText, CalendarCheck, CalendarClock, ChartColumn, ClipboardList, LayoutGrid, LogOut, Menu as MenuIcon, Package, Plus, Printer, Quote, Percent, ReceiptIndianRupee, ScanLine, Settings, Star, UserCog, Users, UtensilsCrossed, KeyRound, CloudOff,
 } from 'lucide-react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
@@ -24,8 +24,7 @@ const NAV: { href: string; label: string; icon: typeof Plus; perm: Perm }[] = [
   { href: '/', label: 'Dashboard', icon: LayoutGrid, perm: 'dashboard' },
   { href: '/pos', label: 'Billing', icon: ScanLine, perm: 'pos' },
   { href: '/orders', label: 'Orders', icon: ClipboardList, perm: 'pos' },
-  { href: '/payments', label: 'Pending payments', icon: CalendarClock, perm: 'customers.due' },
-  { href: '/kitchen', label: 'Kitchen', icon: ChefHat, perm: 'kitchen' },
+  { href: '/payments', label: 'Pending collections', icon: CalendarClock, perm: 'customers.due' },
   { href: '/register', label: 'Cash register', icon: Banknote, perm: 'register' },
   { href: '/expenses', label: 'Expenses', icon: ReceiptIndianRupee, perm: 'expenses' },
   { href: '/customers', label: 'Customers', icon: Users, perm: 'customers' },
@@ -42,7 +41,7 @@ const NAV: { href: string; label: string; icon: typeof Plus; perm: Perm }[] = [
   { href: '/settings', label: 'Settings', icon: Settings, perm: 'settings' },
 ]
 
-export function Shell({ user, shop, logo, cloud, kitchen, station, children }: { user: User; shop: string; logo: string; cloud: boolean; /** Show the kitchen screen in the menu. */ kitchen: boolean; station: { id: number; name: string } | null; children: ReactNode }) {
+export function Shell({ user, shop, logo, cloud, station, children }: { user: User; shop: string; logo: string; cloud: boolean; station: { id: number; name: string } | null; children: ReactNode }) {
   const path = usePathname()
   const [open, setOpen] = useState(false)
   useEffect(() => setOpen(false), [path])
@@ -68,7 +67,7 @@ export function Shell({ user, shop, logo, cloud, kitchen, station, children }: {
         {!cloud && <NotificationBell className={cn('hidden size-10 justify-center rounded-full lg:flex', !slim && 'absolute top-3 right-3 bg-background')} />}
         {/* Only the links scroll, so the account and Sign out under them stay on screen. */}
         <nav className="flex min-h-32 flex-1 flex-col gap-0.5 overflow-y-auto pb-4 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)] [@media(max-height:800px)]:lg:gap-0" aria-label="Main">
-          {NAV.filter((n) => can(user, n.perm) && (n.href !== '/kitchen' || kitchen) && !(cloud && ['/pos', '/kitchen', '/settings', '/printers'].includes(n.href))).map((n) => (
+          {NAV.filter((n) => can(user, n.perm) && !(cloud && ['/pos', '/settings', '/printers'].includes(n.href))).map((n) => (
             <Link
               key={n.href}
               href={n.href}

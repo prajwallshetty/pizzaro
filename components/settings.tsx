@@ -86,10 +86,8 @@ function Screen({ first, version, role }: { first: Settings; version: string; ro
       {tab === 'billing' && (
         <Card className="grid max-w-3xl gap-5 sm:grid-cols-2">
           <Field label="New orders start as"><Select value={s.pos.defaultType} onChange={(e) => set('pos', { defaultType: e.target.value as OrderType })}>{ORDER_TYPES.map((t) => <option key={t} value={t}>{TYPE_LABEL[t]}</option>)}</Select></Field>
-          <Field label="Ingredients leave the stock"><Select value={s.pos.stockWhen} onChange={(e) => set('pos', { stockWhen: e.target.value as 'bill' })}><option value="bill">When the bill is paid</option><option value="kitchen">When the kitchen gets the order</option></Select></Field>
           <Field label="Cashier discount limit, %" hint="More than this needs a manager's PIN"><Pct value={s.pos.cashierMaxDiscountBps} onChange={(cashierMaxDiscountBps) => set('pos', { cashierMaxDiscountBps })} /></Field>
           <Toggle label="Print the day report by itself" hint="After the day has ended, on the bill printer" checked={s.pos.printDayReport} onChange={(printDayReport) => set('pos', { printDayReport })} />
-          <Toggle label="Show the Kitchen screen" hint="Not needed when KOTs print. Kitchen staff always see it." checked={s.pos.kitchenScreen} onChange={(kitchenScreen) => set('pos', { kitchenScreen })} />
           <Lines label="Tables" hint="One per line. Leave empty to type any table." value={s.pos.tables} onChange={(v) => set('pos', { tables: list(v) })} />
           <Lines label="Reasons for cancelling" hint="One per line" value={s.pos.cancelReasons} onChange={(v) => set('pos', { cancelReasons: list(v) })} />
           <Lines label="Expense categories" hint="One per line" value={s.pos.expenseCategories} onChange={(v) => set('pos', { expenseCategories: list(v) })} />

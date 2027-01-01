@@ -6,7 +6,7 @@ import { backupTo, restoreFrom } from '@/lib/server/backup'
 import type { DB } from '@/lib/server/db'
 import { cancelOrder, saveOrder } from '@/lib/server/orders'
 import { isEmptyCloud, pushChanges, setSync } from '@/lib/server/sync'
-import { draft, newDb, newShop, NOON, sell, type Shop } from './helpers'
+import { draft, newDb, newShop, NOON, sell, type Shop, sentWithoutBill } from './helpers'
 
 let shop: Shop
 beforeAll(async () => {
@@ -44,8 +44,7 @@ it('copies everything to the cloud, then only what changed', async () => {
   expect(await pushChanges(shop.url, cloud.url)).toBe(0)
 
   // An order that changes, is billed and cancelled between two copies.
-  const a = await draft(shop, [shop.line('Farmhouse', { s: 'S' }), shop.line('Cola')], { mode: 'kitchen' })
-  const o = (await saveOrder(shop.db, a, shop.who, undefined, NOON)).order
+  const o = await sentWithoutBill(shop, [shop.line('Farmhouse', { s: 'S' }), shop.line('Cola')])
   await pushChanges(shop.url, cloud.url)
   const b = await draft(shop, [shop.line('Brownie')], { clientRef: o.clientRef, version: o.version })
   await saveOrder(shop.db, b, shop.who, undefined, NOON)

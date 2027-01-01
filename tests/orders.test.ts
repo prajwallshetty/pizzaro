@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { cancelOrder, getOrder, mergeOrders, refundOrder, saveOrder, splitOrder } from '@/lib/server/orders'
 import { closeShift, openShift } from '@/lib/server/register'
 import type { KotLine } from '@/lib/types'
-import { draft, newShop, NOON, ref, sell, type Shop } from './helpers'
+import { draft, newShop, NOON, ref, sell, type Shop, sentWithoutBill } from './helpers'
 
 let shop: Shop
 beforeAll(async () => {
@@ -88,7 +88,7 @@ describe('billing', () => {
   })
 })
 
-describe('hold, kitchen and split', () => {
+describe('hold, split and orders from before they closed with their KOT', () => {
   it('tells the kitchen nothing on hold, then only the differences', async () => {
     const a = await draft(shop, [shop.line('Margherita', { s: 'M', qty: 2 }), shop.line('Cola')], { mode: 'hold', type: 'dine_in', tableName: 'T1' })
     let o = (await save(a)).order
@@ -96,6 +96,9 @@ describe('hold, kitchen and split', () => {
     expect(await kots(o.id)).toEqual([])
 
     const again = (lines: typeof o.items, x: object) => draft(shop, lines.map((i) => ({ ...i.config, itemId: i.id, qty: i.qty })), { clientRef: o.clientRef, version: o.version, type: 'dine_in', tableName: 'T1', ...x })
+    // No KOT without a bill any more, except for orders the kitchen had already.
+    await expect(save(await again(o.items, { mode: 'kitchen' }))).rejects.toMatchObject({ code: 'BILL_FIRST' })
+    await shop.db.order.update({ where: { id: o.id }, data: { status: 'open' } })
     o = (await save(await again(o.items, { mode: 'kitchen' }))).order
     expect(o.status).toBe('open')
     expect(await kots(o.id)).toEqual([{ kind: 'new', lines: ['2 Margherita', '1 Cola'] }])
@@ -114,7 +117,7 @@ describe('hold, kitchen and split', () => {
   })
 
   it('tells the kitchen when only the table or note changes', async () => {
-    let o = (await save(await draft(shop, [shop.line('Cola')], { mode: 'kitchen', type: 'dine_in' }))).order
+    let o = await sentWithoutBill(shop, [shop.line('Cola')], { type: 'dine_in' })
     const same = async (x: object) => draft(shop, o.items.map((i) => ({ ...i.config, itemId: i.id, qty: i.qty })), { clientRef: o.clientRef, version: o.version, mode: 'kitchen', type: 'dine_in', ...x })
     o = (await save(await same({ tableName: '5' }))).order
     expect(o).toMatchObject({ tableName: '5', status: 'open', items: [{ name: 'Cola', qty: 1, sentQty: 1 }] })
@@ -132,7 +135,7 @@ describe('hold, kitchen and split', () => {
   })
 
   it('splits an order into two bills without telling the kitchen twice', async () => {
-    const o = (await save(await draft(shop, [shop.line('Farmhouse', { s: 'M', qty: 3 }), shop.line('Cola', { qty: 2 })], { mode: 'kitchen' }))).order
+    const o = await sentWithoutBill(shop, [shop.line('Farmhouse', { s: 'M', qty: 3 }), shop.line('Cola', { qty: 2 })])
     const x = { orderId: o.id, version: o.version, clientRef: ref(), items: [{ itemId: o.items[0].id, qty: 1 }, { itemId: o.items[1].id, qty: 2 }] }
     const { first, second } = await splitOrder(shop.db, x, shop.who, NOON)
     expect(first.items.map((i) => [i.name, i.qty, i.sentQty])).toEqual([['Farmhouse', 2, 2]])
@@ -157,7 +160,7 @@ describe('cancel and refund', () => {
   })
 
   it('needs a manager once the kitchen knows', async () => {
-    const o = (await save(await draft(shop, [shop.line('Cola')], { mode: 'kitchen' }))).order
+    const o = await sentWithoutBill(shop, [shop.line('Cola')])
     await expect(cancelOrder(shop.db, { orderId: o.id, reason: 'none', restock: false }, shop.who, 'Asha', false, NOON)).rejects.toMatchObject({ code: 'APPROVAL_NEEDED' })
   })
 
@@ -243,8 +246,8 @@ describe('coupons, birthdays and complimentary items', () => {
 })
 
 it('joins two tables into one bill without cooking anything again', async () => {
-  const a = (await save(await draft(shop, [shop.line('Farmhouse', { s: 'S' })], { mode: 'kitchen', type: 'dine_in', tableName: '1' }))).order
-  const b = (await save(await draft(shop, [shop.line('Brownie', { qty: 2 })], { mode: 'kitchen', type: 'dine_in', tableName: '2' }))).order
+  const a = await sentWithoutBill(shop, [shop.line('Farmhouse', { s: 'S' })], { type: 'dine_in', tableName: '1' })
+  const b = await sentWithoutBill(shop, [shop.line('Brownie', { qty: 2 })], { type: 'dine_in', tableName: '2' })
   const m = { orderId: a.id, version: a.version, otherId: b.id }
   const all = await mergeOrders(shop.db, m, shop.who, NOON)
   expect(all.items.map((i) => [i.name, i.qty, i.sentQty])).toEqual([['Farmhouse', 1, 1], ['Brownie', 2, 2]])

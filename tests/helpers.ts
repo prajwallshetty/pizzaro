@@ -85,3 +85,11 @@ export async function draft(shop: { db: DB; menu: Menu }, lines: CartLine[], x: 
 }
 export const sell = async (shop: Shop, lines: CartLine[], x: Partial<SaveOrder> = {}, now = NOON) =>
   (await saveOrder(shop.db, await draft(shop, lines, x, now), shop.who, { discount: true, free: true }, now)).order
+
+/** An order as it was before orders closed with their KOT: the kitchen has it, there is no bill. */
+export async function sentWithoutBill(shop: Shop, lines: CartLine[], x: Partial<SaveOrder> = {}) {
+  const a = await draft(shop, lines, { ...x, mode: 'hold' })
+  const held = (await saveOrder(shop.db, a, shop.who, undefined, NOON)).order
+  await shop.db.order.update({ where: { id: held.id }, data: { status: 'open' } })
+  return (await saveOrder(shop.db, { ...a, mode: 'kitchen', version: held.version, lines: held.items.map((i) => ({ ...i.config, itemId: i.id, qty: i.qty })) }, shop.who, undefined, NOON)).order
+}

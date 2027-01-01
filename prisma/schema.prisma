@@ -354,8 +354,8 @@ model PointEntry {
 
 // --- Orders -----------------------------------------------------------------
 
-/// held: parked, kitchen knows nothing. open: KOT sent, not billed yet.
-/// confirmed: paid and invoiced; locked. cancelled: kept for the record.
+/// held: parked, kitchen knows nothing. confirmed: closed, with invoice and KOT, paid or not (see due); locked.
+/// open: only from before orders closed with their KOT; nothing gets it any more. cancelled: kept for the record.
 model Order {
   id            Int           @id @default(autoincrement())
   clientRef     String        @unique
@@ -366,6 +366,7 @@ model Order {
   businessDate  String
   type          OrderType
   status        OrderStatus
+  /// Not used any more. Kept so that older records stay complete.
   kitchenStatus KitchenStatus @default(none)
   tableName     String        @default("")
   customerId    Int?

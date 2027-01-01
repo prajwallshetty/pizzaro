@@ -1,13 +1,11 @@
 import { z } from 'zod'
 import { CATEGORY_IDS } from '../../notifications'
-import { ORDER_STEPS } from '../../types'
 import { isCloudView } from '../auth'
 import { costSheet, profitability, saveProductCosts } from '../costing'
 import { getSettings, inTx } from '../db'
-import { collect, collectSchema, pending, pendingSchema } from '../dues'
+import { collect, collectSchema, payHistory, pending, pendingSchema } from '../dues'
 import { feedbackList, followUp } from '../feedback'
 import { listNotifications, markNotifications, notificationPrefs, savePrefs, sweepNow } from '../notifications'
-import { setStage } from '../orders'
 import { command, query } from './define'
 import { date } from './office'
 
@@ -28,7 +26,7 @@ export const operations = {
 
   'pending.list': query('customers.due', pendingSchema, async ({ db, input, now }) => pending(db, input, now)),
   'pending.collect': command('customers.due', collectSchema, async ({ db, input, user, now }) => collect(db, input, user, now)),
-  'orders.stage': command('pos', z.object({ id, stage: z.enum(ORDER_STEPS) }), async ({ db, input }) => setStage(db, input.id, input.stage)),
+  'pending.history': query('customers.due', z.object({ id }), async ({ db, input }) => payHistory(db, input.id)),
 
   'profit.get': query('reports', range, async ({ db, input }) => profitability(db, input)),
   'costs.sheet': query('reports', z.object({}), async ({ db }) => ({ rows: await costSheet(db), inclusive: (await getSettings(db)).tax.inclusive })),

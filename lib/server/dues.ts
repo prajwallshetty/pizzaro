@@ -73,7 +73,7 @@ export type Outstanding = Awaited<ReturnType<typeof outstandingAt>>
 
 export const pendingSchema = z.object({ show: z.enum(['open', 'partial', 'today', 'done']), q: z.string().trim().max(40).default(''), from: z.string().regex(/^\d{4}-\d\d-\d\d$/), to: z.string().regex(/^\d{4}-\d\d-\d\d$/) })
 
-/** The Pending payments page. */
+/** The Pending collections page. */
 export async function pending(db: DB, input: unknown, now = Date.now()) {
   const f = pendingSchema.parse(input)
   const s = await getSettings(db)
@@ -101,10 +101,24 @@ export async function pending(db: DB, input: unknown, now = Date.now()) {
     totals: { all: sum(open), today: sum(open.filter((o) => o.invoiceDate === today)), partial: sum(partial), done: await db.order.count({ where: { status: 'confirmed', due: 0, payments: laterIn, invoiceDate: { gte: f.from, lte: f.to } } }) },
     rows: rows.map((o) => ({
       id: o.id, invoiceNo: o.invoiceNo!, orderNo: o.orderNo, customer: o.customerName, mobile: o.mobile, table: o.tableName, type: TYPE_LABEL[o.type], date: o.invoiceDate!, when: formatWhen(o.confirmedAt!),
-      total: o.total, refunded: o.refunded, due: o.due, paid: o.total - o.refunded - o.due, pay: payStatus(o)!, status: o.status, kitchenStatus: o.kitchenStatus,
+      total: o.total, refunded: o.refunded, due: o.due, paid: o.total - o.refunded - o.due, pay: payStatus(o)!, status: o.status,
     })),
     people, cashiers: await by('userName'), methods: await by('method'),
     received: got.map((p) => ({ id: p.id, ref: p.clientRef.slice(0, 32), when: formatWhen(p.at), amount: p.amount, method: p.method, user: p.userName, note: p.note, customer: p.customer?.name ?? '', bills: p.bills.map((b) => ({ id: b.order.id, invoiceNo: b.order.invoiceNo })), canVoid: !p.shift?.closedAt && !p.bills.some((b) => b.order.refunded) })),
   }
 }
 export type PendingRow = Awaited<ReturnType<typeof pending>>['rows'][number]
+
+/** Everything that was paid for one bill, when it was made and afterwards, and payments that were taken back. */
+export async function payHistory(db: DB, orderId: number) {
+  const o = await db.order.findUnique({ where: { id: orderId }, include: { payments: { where: { method: { not: ON_ACCOUNT } }, orderBy: { id: 'asc' } }, refunds: { orderBy: { id: 'asc' } }, duePaid: { include: { payment: true }, orderBy: { id: 'asc' } } } })
+  if (!o?.invoiceNo) throw new AppError(404, 'NOT_FOUND', 'Bill not found.')
+  return {
+    invoiceNo: o.invoiceNo, total: o.total, refunded: o.refunded, due: o.due, paid: o.total - o.refunded - o.due, pay: payStatus(o),
+    rows: [
+      ...o.payments.map((p) => ({ key: `b${p.id}`, at: p.at, kind: 'With the bill', method: p.method, amount: p.amount, user: o.userName, note: p.ref, ref: null as string | null, removed: false })),
+      ...o.duePaid.map(({ amount, payment: p }) => ({ key: `c${p.id}`, at: p.at, kind: 'Collected', method: p.method, amount, user: p.userName, note: p.note, ref: p.clientRef.slice(0, 32) as string | null, removed: !!p.voidedAt })),
+      ...o.refunds.filter((r) => r.amount > r.offDue).map((r) => ({ key: `r${r.id}`, at: r.at, kind: 'Refunded', method: r.method, amount: r.offDue - r.amount, user: r.userName, note: r.reason, ref: null as string | null, removed: false })),
+    ].sort((a, b) => a.at.getTime() - b.at.getTime()).map(({ at, ...r }) => ({ ...r, when: formatWhen(at) })),
+  }
+}

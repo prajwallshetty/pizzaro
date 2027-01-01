@@ -1,11 +1,8 @@
-import type { Metadata } from 'next'
-
-import { Kitchen } from '@/components/kitchen'
+import { redirect } from 'next/navigation'
+import { home } from '@/lib/perms'
 import { guard } from '@/lib/server/page'
 
-
-export const metadata: Metadata = { title: 'Kitchen' }
+/** There was a screen here with orders to prepare. Orders are closed when they are billed, so old bookmarks go to the first page. */
 export default async function Page() {
-  await guard('kitchen')
-  return <Kitchen />
+  redirect(home(await guard('any')))
 }

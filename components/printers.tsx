@@ -201,7 +201,7 @@ function TicketCards({ first }: { first: Tickets }) {
   return (
     <div className="mb-3 grid items-start gap-3 lg:grid-cols-2">
       <Card className="space-y-4">
-        <CardTitle title="KOT" hint="Prints by itself when a bill is confirmed or an order goes to the kitchen">{more}</CardTitle>
+        <CardTitle title="KOT" hint="Prints by itself when a bill is confirmed paid or not">{more}</CardTitle>
         <Toggle label="Show the customer's name" checked={t.kot.showCustomer} onChange={(showCustomer) => save('kot', { showCustomer })} />
       </Card>
       <Card className="space-y-4">

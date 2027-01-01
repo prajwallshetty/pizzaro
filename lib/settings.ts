@@ -49,8 +49,6 @@ export const settingsSchema = z.object({
     /** When ingredients leave the stock. */
     stockWhen: z.enum(['bill', 'kitchen']),
     printDayReport: z.boolean(),
-    /** Nobody needs it: the cashier's screen prints the KOT. For kitchens that also want a screen. */
-    kitchenScreen: z.boolean(),
     defaultType: z.enum(['dine_in', 'takeaway', 'pickup', 'delivery']),
     tables: z.array(text(12).min(1)).max(100),
     cashierMaxDiscountBps: z.number().int().min(0).max(10000),
@@ -104,7 +102,7 @@ export const DEFAULT_SETTINGS: Settings = {
   payments: [{ id: 'cash', label: 'Cash', active: true }, { id: 'upi', label: 'UPI', active: true }, { id: 'card', label: 'Card', active: true }, { id: 'other', label: 'Other', active: true }, { id: 'credit', label: 'Pay later', active: false }],
   pos: {
     stockWhen: 'bill',
-    printDayReport: true, kitchenScreen: false,
+    printDayReport: true,
     defaultType: 'takeaway',
     tables: [],
     cashierMaxDiscountBps: 1000,

@@ -7,7 +7,7 @@ import { cancelOrder, saveOrder } from '@/lib/server/orders'
 import { getSettings } from '@/lib/server/db'
 import { startFakePrinter, type FakeMode } from '@/scripts/fake-printer-server'
 import { printNext } from '@/service/worker'
-import { draft, newShop, NOON, sell, type Shop } from './helpers'
+import { draft, newShop, NOON, sell, type Shop, sentWithoutBill } from './helpers'
 
 let shop: Shop
 let oven: Awaited<ReturnType<typeof startFakePrinter>>
@@ -120,11 +120,11 @@ describe('queue', () => {
     expect(text(oven.tickets[1])).toContain('REPRINT')
   })
   it('keeps the tickets of one order in order', async () => {
-    const o = (await saveOrder(shop.db, await draft(shop, [shop.line('Farmhouse', { s: 'S' })], { mode: 'kitchen' }), shop.who, undefined, NOON)).order
+    const o = await sentWithoutBill(shop, [shop.line('Farmhouse', { s: 'S' })])
     await next() // the ticket from beforeEach
     oven.mode = 'no-paper'
     await next() // fails and waits for its retry
-    const more = await draft(shop, [{ ...o.items[0].config, itemId: o.items[0].id, qty: 3 }], { mode: 'kitchen', clientRef: o.clientRef, version: 1 })
+    const more = await draft(shop, [{ ...o.items[0].config, itemId: o.items[0].id, qty: 3 }], { mode: 'kitchen', clientRef: o.clientRef, version: o.version })
     await saveOrder(shop.db, more, shop.who, undefined, NOON)
     oven.mode = 'ok'
     expect(await next()).toBe(false) // the change must not overtake

@@ -53,14 +53,15 @@ Environment variables, or lines in a `.env` file in this folder. [.env.example](
 | --- | --- |
 | `/` | Search the menu |
 | `F2` / `F4` | Hold this order and start a new one |
-| `F6` | Unpaid orders |
-| `F8` | Send to the kitchen before payment (dine-in) |
+| `F6` | Orders on hold |
+| `F8` | Confirm with Pay later |
 | `F9` | Pay; then `1` cash, `2` UPI, `3` card and so on, `Enter` to confirm |
 
 - **Takeaway**: add items, pay, done. Confirming the bill prints the customer's invoice and the KOT, each on its own printer. The KOT shows no prices and nothing about the customer's payment.
 - **Pay now or Pay later**: with *Pay later* the bill is made and both tickets print just the same, and the invoice says PAYMENT PENDING. A part can be paid at once. No customer is needed.
-- **Dine-in**: send to the kitchen, add or change items later, pay at the end. Only the changes print, as an ORDER CHANGED ticket. If something the kitchen already has would be cancelled, the till asks first whether it is the same customer or a new order.
-- **Join**: open one order, then *Unpaid orders*, *Join*, to pay two tables as one bill.
+- **An order is closed as soon as it is confirmed**, paid or not. Order status (closed, cancelled) and payment status (paid, partially paid, unpaid, refunded) are separate. Unpaid bills are under *Pending collections*, and collecting never opens the order again. There is no kitchen queue: the KOT goes out with the bill.
+- **Dine-in**: confirm with *Pay later* when the order is placed; the KOT prints and the bill waits under *Pending collections*. What the table orders afterwards is a new order with its own bill.
+- **Hold** keeps a cart for later; nothing prints. **Join**: open one order, then *On hold*, *Join*, to put two into one bill before confirming.
 - **Coupons** are typed in under *Discount*. **Complimentary** items are made and served but cost nothing.
 - **Split**: by items into two bills (*Split*), or by amount, people or method while paying.
 - **After a bill is confirmed it cannot be edited.** A manager can cancel it while the shift is open, or refund all or part of it at any time.
@@ -74,8 +75,8 @@ These are the usual permissions; a super admin can change them.
 | Super admin | Everything, and decides what the other roles may do (Settings, *Permissions*) |
 | Owner | Everything else |
 | Manager | Everything except settings and staff accounts |
-| Cashier | Billing, orders, kitchen screen, customers, register, expenses, sold-out marks |
-| Kitchen staff | Kitchen screen, sold-out marks |
+| Cashier | Billing, orders, customers, register, expenses, sold-out marks |
+| Kitchen staff | Sold-out marks |
 | Inventory manager | Inventory |
 
 ## Install it as an app
@@ -100,7 +101,7 @@ The message, the country code and the expiry are set in the same place.
 
 **Quotes**: each bill gets a random line from the *Quotes* page at the bottom, never the same twice in a row. The cashier can choose one while taking payment. A bill keeps its quote forever.
 
-**Pending payments** lists every bill that is still open: what was paid, what is left, for whom. *Collect* takes all or part of it, in one or several methods, records who took it, and can print a payment receipt. A payment entered by mistake can be removed by someone who may remove expenses. The day report shows what is still to be paid.
+**Pending collections** lists every closed order that is not paid in full: what was paid, what is left, for whom, and the history of its payments. *Collect* takes all or part of it, in one or several methods, records who took it, and can print a payment receipt. A payment entered by mistake can be removed by someone who may remove expenses. The day report shows what is still to be paid.
 
 ## Notifications
 

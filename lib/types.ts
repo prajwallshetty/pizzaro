@@ -36,10 +36,9 @@ export const PRINT_LABEL: Record<PrintKind, string> = {
 export type PayStatus = 'paid' | 'partial' | 'unpaid' | 'refunded'
 export const PAY_LABEL: Record<PayStatus, string> = { paid: 'Paid', partial: 'Partially paid', unpaid: 'Unpaid', refunded: 'Refunded' }
 type Money = Pick<OrderDTO, 'status' | 'total' | 'refunded' | 'due'>
-/** Whether the money is in. It says nothing about how far the food is. Null for a cancelled order: nothing is to be paid. */
+/** Whether the money is in. It says nothing about the order, which is closed either way. Null without a bill, and for a cancelled one: nothing is to be paid. */
 export function payStatus(o: Money): PayStatus | null {
-  if (o.status === 'cancelled') return null
-  if (o.status !== 'confirmed') return 'unpaid'
+  if (o.status !== 'confirmed') return null
   if (o.refunded && o.refunded === o.total) return 'refunded'
   return !o.due ? 'paid' : o.due >= o.total - o.refunded ? 'unpaid' : 'partial'
 }
@@ -50,13 +49,11 @@ export const received = (o: Pick<OrderDTO, 'payments' | 'collected'>) => [
   ...o.payments.filter((p) => p.method !== LATER),
   ...o.collected.map((c) => ({ method: c.method, amount: c.amount, ref: '' })),
 ]
-/** How far an order can be, once the kitchen has it. */
-export const ORDER_STEPS = ['queued', 'preparing', 'ready', 'served', 'completed'] as const
-export type OrderStage = 'held' | 'new' | 'preparing' | 'ready' | 'served' | 'completed' | 'cancelled'
-export const STAGE_LABEL: Record<OrderStage, string> = { held: 'On hold', new: 'New', preparing: 'Preparing', ready: 'Ready', served: 'Served', completed: 'Completed', cancelled: 'Cancelled' }
-/** How far the food is. It says nothing about the money. */
-export const orderStage = (o: Pick<OrderDTO, 'status' | 'kitchenStatus'>): OrderStage =>
-  o.status === 'cancelled' ? 'cancelled' : o.status === 'held' ? 'held' : o.kitchenStatus === 'none' || o.kitchenStatus === 'queued' ? 'new' : o.kitchenStatus
+/** An order is closed the moment its bill and KOT are made. A draft is a cart put on hold: no bill, no KOT. */
+export type OrderState = 'closed' | 'cancelled' | 'draft'
+export const STATE_LABEL: Record<OrderState, string> = { closed: 'Closed', cancelled: 'Cancelled', draft: 'On hold' }
+/** Says nothing about the money; see payStatus. */
+export const orderState = (o: Pick<OrderDTO, 'status'>): OrderState => (o.status === 'confirmed' ? 'closed' : o.status === 'cancelled' ? 'cancelled' : 'draft')
 
 export type SizeDTO = { id: number; name: string; short: string; sort: number; active: boolean }
 export type CategoryDTO = { id: number; name: string; parentId: number | null; printerId: number | null; sort: number; available: boolean; active: boolean }
@@ -178,7 +175,6 @@ export type OrderDTO = {
   businessDate: string
   type: OrderType
   status: 'held' | 'open' | 'confirmed' | 'cancelled'
-  kitchenStatus: 'none' | 'queued' | 'preparing' | 'ready' | 'served' | 'completed'
   tableName: string
   customer: { id: number; name: string; mobile: string; points: number; discountBps: number; gstin: string; birthday: string | null } | null
   customerName: string

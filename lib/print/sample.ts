@@ -13,7 +13,7 @@ export function sampleOrder(s: Settings): OrderDTO {
   ].map((i, n) => ({ ...i, id: n, productId: 0, config: line, parts: [], note: '', sentQty: 0, freeValue: 0, lineTotal: i.unitPrice * i.qty, gstBps, hsn: '996331', netTotal: 0, refundedQty: 0 }))
   const t = calcBill(items.map((i) => ({ unit: i.unitPrice, qty: i.qty, gstBps: s.tax.defaultBps })), 0, s.tax)
   return {
-    id: 0, clientRef: '', version: 1, orderNo: `${s.numbering.orderPrefix}012`, businessDate: '', type: 'takeaway', status: 'confirmed', kitchenStatus: 'queued', tableName: '', customer: null, customerName: '', mobile: '', address: '', note: '',
+    id: 0, clientRef: '', version: 1, orderNo: `${s.numbering.orderPrefix}012`, businessDate: '', type: 'takeaway', status: 'confirmed', tableName: '', customer: null, customerName: '', mobile: '', address: '', note: '',
     subtotal: t.subtotal, discountChoice: { kind: 'none', value: 0, offerId: null }, discountLabel: '', couponCode: '', billDiscount: 0, points: 0, pointsDiscount: 0, discount: 0, taxable: t.taxable, cgst: t.cgst, sgst: t.sgst, roundOff: t.roundOff, total: t.total,
     gstInclusive: s.tax.inclusive, taxGroups: t.groups, invoiceNo: `${s.numbering.invoicePrefix}/26-27/000012`, shop: s.shop, pointsEarned: 0, refunded: 0, due: 0, collected: [], userName: 'Cashier', createdAt: '', createdWhen: '', confirmedWhen: '01 Jan, 7:30 pm',
     shiftOpen: true, cancelledWhen: null, cancelReason: null, cancelledBy: null, deletedWhen: null, deletedBy: null, mergedIntoId: null, quote: s.quotes.enabled ? 'Slow down. Taste this moment.' : '', items, payments: [{ method: 'upi', amount: t.total, ref: '' }], refunds: [],

@@ -8,7 +8,7 @@ import { can } from '@/lib/perms'
 import { rupees } from '@/lib/pricing'
 import type { OutputOf } from '@/lib/server/actions'
 import { useAction, useDebounced, useSubmit } from './hooks'
-import { StatusBadge } from './orders'
+import { PayBadge, StatusBadge } from './orders'
 import { Button } from './ui/button'
 import { Badge, Card, Empty, Loading, PageHead, td, th } from './ui/card'
 import { Dialog } from './ui/dialog'
@@ -70,7 +70,7 @@ function Profile({ id, loyalty, cloud, onClose, onEdit }: { id: number; loyalty:
         <div>
           <h3 className="mb-1 text-sm font-bold">Orders</h3>
           {!data.orders.length ? <p className="text-sm text-muted-foreground">None yet.</p> : (
-            <ul className="divide-y">{data.orders.map((o) => <li key={o.id} className="flex items-center gap-1"><Link href={`/orders?open=${o.id}`} className="flex min-w-0 flex-1 items-center gap-3 py-2.5 text-sm hover:underline"><span className="num w-36 shrink-0 text-muted-foreground">{o.when}</span><span className="min-w-0 flex-1 truncate">{o.summary}</span><StatusBadge o={o} /><b className="num">{rupees(o.total)}</b></Link>{o.invoiceNo && <a href={`/api/pdf/invoice/${o.id}`} target="_blank" aria-label={`PDF of ${o.invoiceNo}`} title="PDF" className="grid size-9 shrink-0 place-items-center rounded-full hover:bg-muted"><FileText className="size-4" /></a>}</li>)}</ul>
+            <ul className="divide-y">{data.orders.map((o) => <li key={o.id} className="flex items-center gap-1"><Link href={`/orders?open=${o.id}`} className="flex min-w-0 flex-1 items-center gap-3 py-2.5 text-sm hover:underline"><span className="num w-36 shrink-0 text-muted-foreground">{o.when}</span><span className="min-w-0 flex-1 truncate">{o.summary}</span>{o.status === 'confirmed' ? <PayBadge o={o} /> : <StatusBadge o={o} />}<b className="num">{rupees(o.total)}</b></Link>{o.invoiceNo && <a href={`/api/pdf/invoice/${o.id}`} target="_blank" aria-label={`PDF of ${o.invoiceNo}`} title="PDF" className="grid size-9 shrink-0 place-items-center rounded-full hover:bg-muted"><FileText className="size-4" /></a>}</li>)}</ul>
           )}
         </div>
         {data.shares.length > 0 && <div><h3 className="mb-1 text-sm font-bold">WhatsApp</h3><p className="mb-1 text-xs text-muted-foreground">When a message was opened here. Whether it was sent is only known in WhatsApp.</p><ul className="num space-y-1 text-sm">{data.shares.map((x) => <li key={x.id} className="flex items-center gap-2"><MessageCircle className="size-4 text-green" /> {x.when}<span className="text-muted-foreground">{x.invoiceNo} to {x.mobile}, by {x.user}</span></li>)}</ul></div>}
